@@ -4,6 +4,10 @@ import { authRouter } from './modules/auth/routes.js';
 import { repairRouter } from './modules/repair/routes.js';
 import { searchRouter } from './modules/search/routes.js';
 import { dashboardRouter } from './modules/dashboard/routes.js';
+import { loanRouter } from './modules/loan/routes.js';
+import { warehouseRouter } from './modules/warehouse/routes.js';
+import { notificationRouter } from './modules/notification/routes.js';
+import { adminRouter } from './modules/admin/routes.js';
 import { auditorReadOnly, requireAuth } from './middleware/auth.js';
 import { idempotency } from './middleware/idempotency.js';
 import { errorHandler } from './middleware/error.js';
@@ -39,6 +43,10 @@ export function buildApp(): express.Express {
   api.use(repairRouter);
   api.use(searchRouter);
   api.use(dashboardRouter);
+  api.use(loanRouter);
+  api.use(warehouseRouter);
+  api.use(notificationRouter);
+  api.use(adminRouter);
   app.use('/api/v1', api);
 
   app.use(errorHandler);

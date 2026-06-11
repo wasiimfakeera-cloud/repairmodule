@@ -15,7 +15,11 @@ describe('repair machine — every transition', () => {
   for (const t of TRANSITIONS) {
     for (const from of t.from) {
       it(`${t.event}: ${from} → ${t.to} allowed for ${t.roles[0]}`, () => {
-        const ctx: RoGuardContext = t.guards?.includes('requiresOow') ? { ...base, workflowType: 'OOW' } : base;
+        const ctx: RoGuardContext = t.guards?.includes('requiresOow')
+          ? { ...base, workflowType: 'OOW' }
+          : t.guards?.includes('requiresObf')
+            ? { ...base, workflowType: 'OBF' }
+            : base;
         const res = evaluateTransition(from, t.event, [t.roles[0]!], ctx);
         expect(res.ok).toBe(true);
       });

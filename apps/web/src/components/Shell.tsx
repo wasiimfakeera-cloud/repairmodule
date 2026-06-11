@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
-  ClipboardList, LayoutDashboard, LogOut, PlusCircle, Search as SearchIcon, Wrench,
+  BarChart3, ClipboardList, LayoutDashboard, LogOut, PlusCircle, Search as SearchIcon,
+  Settings, ShieldCheck, Smartphone, Warehouse as WarehouseIcon, Wrench,
 } from 'lucide-react';
 import { useAuthStore } from '../lib/auth';
 import { api } from '../lib/api';
@@ -123,6 +124,17 @@ export function Shell() {
           <NavLink to="/" end className={navItem}><LayoutDashboard size={17} /> Dashboard</NavLink>
           <NavLink to="/queue" className={navItem}><ClipboardList size={17} /> Work queue</NavLink>
           {canCreate && <NavLink to="/repairs/new" className={navItem}><PlusCircle size={17} /> Create repair</NavLink>}
+          <NavLink to="/loans" className={navItem}><Smartphone size={17} /> Loans</NavLink>
+          {user?.roles.some((r) => ['WAREHOUSE_MANAGER', 'STORE_AGENT', 'REPAIR_CENTER_STAFF', 'ADMIN', 'AUDITOR'].includes(r)) && (
+            <NavLink to="/warehouse" className={navItem}><WarehouseIcon size={17} /> Warehouse</NavLink>
+          )}
+          <NavLink to="/reports" className={navItem}><BarChart3 size={17} /> Reports</NavLink>
+          {user?.roles.some((r) => r === 'ADMIN') && (
+            <NavLink to="/admin" className={navItem}><Settings size={17} /> Admin</NavLink>
+          )}
+          {user?.roles.some((r) => ['ADMIN', 'AUDITOR', 'CX_AGENT'].includes(r)) && (
+            <NavLink to="/audit" className={navItem}><ShieldCheck size={17} /> Audit</NavLink>
+          )}
           <NavLink to="/rail-demo" className={navItem}><Wrench size={17} /> Rail demo</NavLink>
           <div className="mt-auto px-3 py-2 text-xs" style={{ color: 'var(--ink-400)' }}>
             Shortcuts: <span className="mono">/</span> search · <span className="mono">c</span> new repair

@@ -35,4 +35,17 @@
   --font-ui: 'Asap', system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
 }
-[data-theme="dark"] { /* night-shift warehouse mode — Phase 7 */ }
+/* Night-shift warehouse mode — near-black surfaces (brand black), same accents */
+[data-theme="dark"] {
+  --surface-0: #121212;
+  --surface-1: #1C1C1E;
+  --surface-2: #242427;
+  --ink-900: #F4F4F5;
+  --ink-600: #B9B9BE;
+  --ink-400: #87878E;
+  --line: #333338;
+  --emtel-red-tint: #3A1414;
+  --sla-red-bg: #3A1414;
+  --emtel-red-text: #FF6B6B;
+  --shadow-1: 0 1px 2px rgb(0 0 0 / .5);
+}

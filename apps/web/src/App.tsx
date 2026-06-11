@@ -7,6 +7,11 @@ import { Queue } from './pages/Queue';
 import { CreateRepair } from './pages/CreateRepair';
 import { RoDetail } from './pages/RoDetail';
 import { RailDemo } from './pages/RailDemo';
+import { Loans } from './pages/Loans';
+import { Warehouse } from './pages/Warehouse';
+import { Admin } from './pages/Admin';
+import { Audit } from './pages/Audit';
+import { ReportsPage } from './pages/Reports';
 
 export function App() {
   const user = useAuthStore((s) => s.user);
@@ -25,6 +30,11 @@ export function App() {
         <Route path="/repairs/new" element={<CreateRepair />} />
         <Route path="/repairs/:id" element={<RoDetail />} />
         <Route path="/rail-demo" element={<RailDemo />} />
+        <Route path="/loans" element={<Loans />} />
+        <Route path="/warehouse" element={<Warehouse />} />
+        <Route path="/admin" element={<Admin />} />
+        <Route path="/audit" element={<Audit />} />
+        <Route path="/reports" element={<ReportsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

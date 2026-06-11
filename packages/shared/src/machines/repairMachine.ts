@@ -18,7 +18,7 @@ export interface RoGuardContext {
   dispositionRecorded: boolean;
 }
 
-export type GuardName = 'requiresOow' | 'closureGuards';
+export type GuardName = 'requiresOow' | 'requiresObf' | 'closureGuards';
 
 export interface TransitionDef {
   /** Machine event name, e.g. ACCEPT_DEVICE. */
@@ -198,6 +198,21 @@ export const TRANSITIONS: TransitionDef[] = [
     emits: ['StatusChanged', 'ExchangeCompleted', 'StockMovementPosted'],
     label: 'Execute IMEI exchange',
   },
+  // ── OBF replacement (flow E) — mirrors exchange execution ──
+  {
+    event: 'COMPLETE_OBF_REPLACEMENT',
+    from: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED'],
+    to: 'EXCHANGE_COMPLETED',
+    roles: ['WAREHOUSE_MANAGER', 'STORE_AGENT'],
+    guards: ['requiresObf'],
+    payload: z.object({
+      newImei: z.string().regex(/^\d{15}$/),
+      requisitionRef: z.string().max(60).optional(),
+    }),
+    notify: 'NOTE_06',
+    emits: ['StatusChanged', 'ObfReplacementCompleted', 'StockMovementPosted'],
+    label: 'Issue OBF replacement unit',
+  },
   // ── Refund / credit note branch (flow C) ───────────────────
   {
     event: 'INITIATE_REFUND',
@@ -257,6 +272,9 @@ export function evaluateTransition(
   for (const g of def.guards ?? []) {
     if (g === 'requiresOow' && ctx.workflowType !== 'OOW') {
       return { ok: false, failure: { code: 'RO_INVALID_TRANSITION', detail: 'Quote flow applies to OOW orders only' } };
+    }
+    if (g === 'requiresObf' && ctx.workflowType !== 'OBF') {
+      return { ok: false, failure: { code: 'RO_INVALID_TRANSITION', detail: 'OBF replacement applies to OBF orders only' } };
     }
     if (g === 'closureGuards') {
       if (ctx.loanActive) {

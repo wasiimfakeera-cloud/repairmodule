@@ -266,6 +266,40 @@ export async function getNotifications(roId: number): Promise<unknown[]> {
   return res.recordset;
 }
 
+export async function getFlows(roId: number): Promise<{
+  quotes: unknown[];
+  exchanges: unknown[];
+  creditNotes: unknown[];
+  loans: unknown[];
+}> {
+  const pool = await getPool();
+  const mk = () => {
+    const r = pool.request();
+    r.input('id', sql.BigInt, roId);
+    return r;
+  };
+  const [quotes, lines, exchanges, creditNotes, loans] = await Promise.all([
+    mk().query('SELECT * FROM rms.Quote WHERE repair_order_id = @id ORDER BY quote_id DESC'),
+    mk().query(`SELECT l.* FROM rms.Quote_Line l JOIN rms.Quote q ON q.quote_id = l.quote_id WHERE q.repair_order_id = @id`),
+    mk().query('SELECT * FROM rms.Exchange_Record WHERE repair_order_id = @id ORDER BY exchange_id DESC'),
+    mk().query('SELECT * FROM rms.Credit_Note WHERE repair_order_id = @id ORDER BY credit_note_id DESC'),
+    mk().query(`
+      SELECT lr.loan_id, lr.issued_at, lr.returned_at, lr.damage_noted, p.imei AS loan_imei, p.brand, p.model, p.tier
+      FROM rms.Loan_Record lr JOIN rms.Loan_Pool_Device p ON p.loan_device_id = lr.loan_device_id
+      WHERE lr.repair_order_id = @id ORDER BY lr.loan_id DESC`),
+  ]);
+  const quotesWithLines = quotes.recordset.map((q: { quote_id: number }) => ({
+    ...q,
+    lines: lines.recordset.filter((l: { quote_id: number }) => l.quote_id === q.quote_id),
+  }));
+  return {
+    quotes: quotesWithLines,
+    exchanges: exchanges.recordset,
+    creditNotes: creditNotes.recordset,
+    loans: loans.recordset,
+  };
+}
+
 export async function getLedger(roId: number): Promise<unknown[]> {
   const pool = await getPool();
   const req = pool.request();

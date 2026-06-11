@@ -34,8 +34,14 @@ interface Detail {
   comments: { comment_id: number; body: string; customer_visible: boolean; created_at: string; author_name: string }[];
   notifications: { notification_id: number; note_code: string; channel: string; recipient: string; status: string; attempted_at: string }[];
   ledger: { ledger_id: number; imei: string; movement_type: string; from_location: string; to_location: string; posted_at: string }[];
+  quotes: { quote_id: number; quote_number: string; total_cents: number; valid_until: string; status: string; decision_channel: string | null; lines: { quote_line_id: number; line_type: string; description: string; qty: number; unit_cents: number }[] }[];
+  exchanges: { exchange_id: number; old_imei: string; new_imei: string; supplier_ref: string | null; warranty_mode: string; completed_at: string | null }[];
+  creditNotes: { credit_note_id: number; cn_number: string; scenario: string; pos_return_ref: string | null; amount_cents: number; issued_at: string }[];
+  loans: { loan_id: number; issued_at: string; returned_at: string | null; damage_noted: boolean; loan_imei: string; brand: string; model: string; tier: string }[];
   allowedEvents: AllowedEvent[];
 }
+
+const mur = (cents: number) => `MUR ${(cents / 100).toLocaleString('en-MU', { minimumFractionDigits: 2 })}`;
 
 const fmtMU = (iso: string) =>
   new Date(iso).toLocaleString('en-MU', { timeZone: 'Indian/Mauritius', dateStyle: 'medium', timeStyle: 'short' });
@@ -299,6 +305,82 @@ export function RoDetail() {
               </div>
             )}
           </div>
+          {ro.quotes.length > 0 && (
+            <div className="card p-5">
+              <h2 className="font-semibold mb-2">Quote</h2>
+              {ro.quotes.map((q) => (
+                <div key={q.quote_id} className="text-sm flex flex-col gap-1 mb-2">
+                  <div className="flex justify-between">
+                    <MonoId value={q.quote_number} />
+                    <span className="font-semibold">{q.status}</span>
+                  </div>
+                  {q.lines.map((l) => (
+                    <div key={l.quote_line_id} className="flex justify-between" style={{ color: 'var(--ink-600)' }}>
+                      <span>{l.qty}× {l.description} ({l.line_type})</span>
+                      <span className="mono">{mur(l.qty * l.unit_cents)}</span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between font-semibold border-t pt-1" style={{ borderColor: 'var(--line)' }}>
+                    <span>Total · valid until {q.valid_until?.slice(0, 10)}</span>
+                    <span className="mono">{mur(q.total_cents)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {ro.exchanges.length > 0 && (
+            <div className="card p-5">
+              <h2 className="font-semibold mb-2">Exchange</h2>
+              {ro.exchanges.map((x) => (
+                <div key={x.exchange_id} className="text-sm flex flex-col gap-1">
+                  <div>Old IMEI <MonoId value={x.old_imei} /> → faulty pool</div>
+                  <div>New IMEI <MonoId value={x.new_imei} /> → customer</div>
+                  <div style={{ color: 'var(--ink-600)' }}>
+                    Warranty: {x.warranty_mode} {x.supplier_ref ? `· ref ${x.supplier_ref}` : ''} {x.completed_at ? `· ${fmtMU(x.completed_at)}` : ''}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {ro.creditNotes.length > 0 && (
+            <div className="card p-5">
+              <h2 className="font-semibold mb-2">Credit note</h2>
+              {ro.creditNotes.map((cn) => (
+                <div key={cn.credit_note_id} className="text-sm flex justify-between">
+                  <span><MonoId value={cn.cn_number} /> · {cn.scenario}{cn.pos_return_ref ? ` · POS ${cn.pos_return_ref}` : ''}</span>
+                  <span className="mono font-semibold">{mur(cn.amount_cents)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {ro.loans.length > 0 && (
+            <div className="card p-5">
+              <h2 className="font-semibold mb-2">Loan device</h2>
+              {ro.loans.map((l) => (
+                <div key={l.loan_id} className="text-sm flex flex-col gap-1">
+                  <div>{l.brand} {l.model} ({l.tier}) — <MonoId value={l.loan_imei} /></div>
+                  <div style={{ color: 'var(--ink-600)' }}>
+                    Issued {fmtMU(l.issued_at)} · {l.returned_at ? `returned ${fmtMU(l.returned_at)}${l.damage_noted ? ' (damage noted)' : ''}` : 'outstanding'}
+                  </div>
+                  {!l.returned_at && (
+                    <button
+                      type="button"
+                      className="btn-secondary self-start"
+                      onClick={() =>
+                        api(`/api/v1/loans/${l.loan_id}/return`, {
+                          method: 'POST',
+                          idempotencyKey: crypto.randomUUID(),
+                          body: { damageNoted: confirm('Damage noted on the loan device? OK = yes, Cancel = no') },
+                        }).then(() => qc.invalidateQueries({ queryKey: ['ro', id] }))
+                      }
+                    >
+                      Record loan return
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           <div className="card p-5">
             <h2 className="font-semibold mb-2">SLA</h2>
             <div className="text-sm" style={{ color: 'var(--ink-600)' }}>

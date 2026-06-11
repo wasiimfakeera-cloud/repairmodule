@@ -116,7 +116,11 @@ export async function createRepairOrder(
         },
         tx,
       );
-      await repo.insertOutbox('RepairCaptured', { repairOrderId, roNumber, noteCode: 'NOTE_01' }, tx);
+      await repo.insertOutbox(
+        'RepairCaptured',
+        { repairOrderId, roNumber, noteCode: input.workflowType === 'OBF' ? 'NOTE_06' : 'NOTE_01' },
+        tx,
+      );
       if (input.warrantyOverride) {
         await repo.insertOutbox('WarrantyOverridden', { repairOrderId, reason: input.overrideReason }, tx);
       }
@@ -148,7 +152,9 @@ export async function applyTransition(
   const payload = def.payload ? def.payload.parse(body.payload ?? {}) : (body.payload ?? {});
 
   const lockImeis: string[] = [ro.current_imei];
-  if (def.event === 'COMPLETE_EXCHANGE') lockImeis.push(String((payload as { newImei: string }).newImei));
+  if (def.event === 'COMPLETE_EXCHANGE' || def.event === 'COMPLETE_OBF_REPLACEMENT') {
+    lockImeis.push(String((payload as { newImei: string }).newImei));
+  }
 
   return withImeiLock(lockImeis, async () => {
     const newStatus = await withTransaction(async (tx) => {
@@ -311,6 +317,51 @@ async function applySideEffects(
     );
   }
 
+  if (event === 'COMPLETE_OBF_REPLACEMENT') {
+    const newImei = String(payload.newImei);
+    if (!isValidImei(newImei)) throw new ApiError(400, 'IMEI_INVALID', 'New IMEI failed Luhn validation');
+
+    const req = tx.request();
+    req.input('id', sql.BigInt, ro.repair_order_id);
+    req.input('newImei', sql.VarChar(15), newImei);
+    await req.query('UPDATE rms.Repair_Order SET current_imei = @newImei WHERE repair_order_id = @id');
+
+    const xr = tx.request();
+    xr.input('ro', sql.BigInt, ro.repair_order_id);
+    xr.input('old', sql.VarChar(15), ro.current_imei);
+    xr.input('new', sql.VarChar(15), newImei);
+    xr.input('ref', sql.VarChar(60), (payload.requisitionRef as string) ?? null);
+    xr.input('by', sql.BigInt, user.userId);
+    await xr.query(`
+      INSERT INTO rms.Exchange_Record (repair_order_id, old_imei, new_imei, supplier_ref, warranty_mode, approved_by, completed_at)
+      VALUES (@ro, @old, @new, @ref, 'FRESH', @by, SYSUTCDATETIME())`);
+
+    await repo.insertLedger(
+      {
+        imei: ro.current_imei,
+        movementType: 'OBF_FAULTY_IN',
+        fromLocation: 'CUSTOMER',
+        toLocation: 'POOL:OBF_FAULTY',
+        repairOrderId: ro.repair_order_id,
+        reference: ro.ro_number,
+        actorUserId: user.userId,
+      },
+      tx,
+    );
+    await repo.insertLedger(
+      {
+        imei: newImei,
+        movementType: 'OBF_REPLACEMENT_OUT',
+        fromLocation: `STORE:${ro.store_id}`,
+        toLocation: 'CUSTOMER',
+        repairOrderId: ro.repair_order_id,
+        reference: ro.ro_number,
+        actorUserId: user.userId,
+      },
+      tx,
+    );
+  }
+
   if (event === 'ISSUE_CREDIT_NOTE') {
     const cnNumber = await repo.nextNumber('CN', tx);
     const scenario = String(payload.scenario ?? 'EXTERNAL');
@@ -373,11 +424,12 @@ async function applySideEffects(
 export async function getDetail(roId: number, user: AuthUser): Promise<Record<string, unknown>> {
   const ro = await repo.getRoById(roId);
   if (!ro) throw new ApiError(404, 'RO_NOT_FOUND', 'Repair order not found');
-  const [history, comments, notifications, ledger] = await Promise.all([
+  const [history, comments, notifications, ledger, flows] = await Promise.all([
     repo.getHistory(roId),
     repo.getComments(roId),
     repo.getNotifications(roId),
     repo.getLedger(roId),
+    repo.getFlows(roId),
   ]);
   const allowed = allowedEvents(ro.status as RoStatus, user.roles as Role[], {
     workflowType: ro.workflow_type,
@@ -385,5 +437,5 @@ export async function getDetail(roId: number, user: AuthUser): Promise<Record<st
     paymentStatus: ro.payment_status,
     dispositionRecorded: Boolean(ro.disposition),
   });
-  return { ...ro, history, comments, notifications, ledger, allowedEvents: allowed };
+  return { ...ro, history, comments, notifications, ledger, ...flows, allowedEvents: allowed };
 }
