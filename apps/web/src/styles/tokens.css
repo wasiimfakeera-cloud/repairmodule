@@ -1,0 +1,38 @@
+/* Design tokens — Emtel Brand Book (Oct 2019) — docs/04-UIUX-SPEC.md §2. These are law. */
+:root {
+  /* Surfaces — white-led per brand (white is a primary colour) */
+  --surface-0: #F7F7F8;   /* app background */
+  --surface-1: #FFFFFF;   /* cards, panels */
+  --surface-2: #F1F1F3;   /* table headers, wells */
+  --ink-900: #111111;     /* primary text (Emtel Black-derived) */
+  --ink-600: #4B4B50;     /* secondary text */
+  --ink-400: #87878E;     /* placeholders, meta */
+  --line: #E2E2E6;        /* hairlines (from secondary grey #D6D9DB family) */
+
+  /* Brand — Emtel Red, Pantone 485C */
+  --emtel-red: #FF0000;        /* primary actions, brand moments, focus accents */
+  --emtel-red-deep: #C40000;   /* hover/pressed */
+  --emtel-red-tint: #FFECEC;   /* selected rows, alert wells */
+  --emtel-red-text: #D40000;   /* red used as small text — AA-safe on white */
+  --emtel-black: #000000;      /* top bar, strong headings, secondary buttons */
+
+  /* SLA heat — teal=healthy, gold=at-risk, Emtel Red=breached */
+  --sla-good:  #00A599;   /* Pantone 3272C */
+  --sla-amber: #D7A900;   /* Pantone 110C  */
+  --sla-red:   #FF0000;   /* Pantone 485C  */
+  --sla-red-bg:#FFECEC;
+
+  /* Workflow accents — mapped 1:1 to the brand's secondary palette */
+  --wf-warranty: #00A599;   /* teal   */
+  --wf-oow:      #6F2C91;   /* purple */
+  --wf-obf:      #D7A900;   /* gold   */
+  --wf-loan:     #BED600;   /* lime — always paired with ink text for contrast */
+
+  --radius-card: 12px; --radius-chip: 999px;
+  --shadow-1: 0 1px 2px rgb(17 17 17 / .06), 0 1px 8px rgb(17 17 17 / .05);
+  --focus-ring: 0 0 0 3px rgb(255 0 0 / .30);
+
+  --font-ui: 'Asap', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+}
+[data-theme="dark"] { /* night-shift warehouse mode — Phase 7 */ }

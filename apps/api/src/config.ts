@@ -1,0 +1,37 @@
+import 'dotenv/config';
+import path from 'node:path';
+
+function env(name: string, fallback?: string): string {
+  const v = process.env[name] ?? fallback;
+  if (v === undefined) throw new Error(`Missing required env var ${name}`);
+  return v;
+}
+
+export const config = {
+  port: Number(env('API_PORT', '4000')),
+  nodeEnv: env('NODE_ENV', 'development'),
+  logLevel: env('LOG_LEVEL', 'info'),
+  db: {
+    host: env('DB_HOST'),
+    port: Number(env('DB_PORT', '1433')),
+    user: env('DB_USER'),
+    password: env('DB_PASSWORD'),
+    database: env('DB_NAME'),
+    schema: env('DB_SCHEMA', 'rms'),
+    encrypt: env('DB_ENCRYPT', 'false') === 'true',
+    trustCert: env('DB_TRUST_CERT', 'true') === 'true',
+  },
+  cacheMode: env('CACHE_MODE', 'memory') as 'memory' | 'redis',
+  redisUrl: process.env.REDIS_URL ?? '',
+  jwt: {
+    privateKeyPath: path.resolve(env('JWT_PRIVATE_KEY_PATH', './keys/jwt_private.pem')),
+    publicKeyPath: path.resolve(env('JWT_PUBLIC_KEY_PATH', './keys/jwt_public.pem')),
+    accessTtl: env('JWT_ACCESS_TTL', '15m'),
+    refreshTtl: env('JWT_REFRESH_TTL', '7d'),
+  },
+  integrationMode: env('INTEGRATION_MODE', 'mock') as 'mock' | 'live',
+  dmsStoreDir: path.resolve(env('DMS_STORE_DIR', './mocks/dms-store')),
+  workerInline: env('WORKER_INLINE', 'true') === 'true',
+  outboxPollMs: Number(env('OUTBOX_POLL_MS', '2000')),
+  slaScanMs: Number(env('SLA_SCAN_MS', '300000')),
+};

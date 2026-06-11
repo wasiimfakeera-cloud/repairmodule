@@ -1,0 +1,312 @@
+import { useMemo, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, ApiProblem } from '../lib/api';
+import { JourneyRail } from '../components/JourneyRail';
+import type { HistoryEntry } from '../components/JourneyRail';
+import { ErrorState, MonoId, SkeletonRows, SlaChip, WorkflowChip } from '../components/ui';
+import type { RoStatus, SlaState, WorkflowType } from '@rms/shared';
+
+interface AllowedEvent { event: string; label: string; to: RoStatus; enabled: boolean; disabledReason?: string }
+interface Detail {
+  repair_order_id: number;
+  ro_number: string;
+  status: RoStatus;
+  workflow_type: WorkflowType;
+  sla_state: SlaState;
+  sla_due_at: string | null;
+  loan_active: boolean;
+  current_imei: string;
+  fault_category: string;
+  fault_description: string;
+  payment_status: string | null;
+  customer_name: string;
+  customer_type: string;
+  msisdn: string | null;
+  email: string | null;
+  account_manager_email: string | null;
+  brand: string;
+  model: string;
+  store_name: string;
+  center_name: string | null;
+  created_at: string;
+  history: (HistoryEntry & { history_id: number; event_name: string; from_status: string | null })[];
+  comments: { comment_id: number; body: string; customer_visible: boolean; created_at: string; author_name: string }[];
+  notifications: { notification_id: number; note_code: string; channel: string; recipient: string; status: string; attempted_at: string }[];
+  ledger: { ledger_id: number; imei: string; movement_type: string; from_location: string; to_location: string; posted_at: string }[];
+  allowedEvents: AllowedEvent[];
+}
+
+const fmtMU = (iso: string) =>
+  new Date(iso).toLocaleString('en-MU', { timeZone: 'Indian/Mauritius', dateStyle: 'medium', timeStyle: 'short' });
+
+/** Events that need a payload: minimal inline prompts for the v1 console. */
+function payloadFor(event: string): Record<string, unknown> | null {
+  switch (event) {
+    case 'MARK_REPAIRED': {
+      const diagnosis = prompt('Diagnosis:');
+      const actions = prompt('Repair actions taken:');
+      return diagnosis && actions ? { diagnosis, actions } : null;
+    }
+    case 'MARK_NOT_REPAIRED': {
+      const reason = prompt('Reason (BER / no fault found / parts unavailable…):');
+      return reason ? { reason } : null;
+    }
+    case 'PROPOSE_EXCHANGE': {
+      const justification = prompt('Exchange justification:');
+      return justification ? { justification } : null;
+    }
+    case 'COMPLETE_EXCHANGE': {
+      const newImei = prompt('New device IMEI (15 digits):');
+      return newImei ? { newImei, warrantyMode: 'INHERIT' } : null;
+    }
+    case 'APPROVE_QUOTE':
+      return { decisionChannel: 'IN_STORE' };
+    case 'REJECT_QUOTE': {
+      const reason = prompt('Rejection reason:');
+      return reason ? { decisionChannel: 'IN_STORE', reason } : null;
+    }
+    case 'SEND_QUOTE': {
+      const desc = prompt('Quote line description (e.g. Screen replacement):');
+      const amount = prompt('Amount (MUR):');
+      return desc && amount
+        ? { lines: [{ lineType: 'PART', description: desc, qty: 1, unitCents: Math.round(Number(amount) * 100) }], validDays: 14 }
+        : null;
+    }
+    case 'INITIATE_REFUND': {
+      const reason = prompt('Refund reason:');
+      const amount = prompt('Amount (MUR):');
+      return reason && amount ? { reason, amountCents: Math.round(Number(amount) * 100) } : null;
+    }
+    case 'ISSUE_CREDIT_NOTE': {
+      const amount = prompt('Credit note amount (MUR):');
+      return amount ? { scenario: 'EXTERNAL', amountCents: Math.round(Number(amount) * 100) } : null;
+    }
+    case 'CLOSE_REPAIR':
+      return { disposition: 'RETURNED_TO_CUSTOMER' };
+    default:
+      return {};
+  }
+}
+
+export function RoDetail() {
+  const { id } = useParams();
+  const qc = useQueryClient();
+  const [comment, setComment] = useState('');
+  const [customerVisible, setCustomerVisible] = useState(false);
+  const [actionError, setActionError] = useState('');
+
+  const { data: ro, isLoading, isError, refetch } = useQuery({
+    queryKey: ['ro', id],
+    queryFn: () => api<Detail>(`/api/v1/repair-orders/${id}`),
+  });
+
+  const transition = useMutation({
+    mutationFn: ({ event, payload }: { event: string; payload: Record<string, unknown> }) =>
+      api(`/api/v1/repair-orders/${id}/transitions`, {
+        method: 'POST',
+        idempotencyKey: crypto.randomUUID(),
+        body: { event, payload },
+      }),
+    onSuccess: () => {
+      setActionError('');
+      void qc.invalidateQueries({ queryKey: ['ro', id] });
+    },
+    onError: (err) => setActionError(err instanceof ApiProblem ? err.message : 'Transition failed'),
+  });
+
+  const addComment = useMutation({
+    mutationFn: () =>
+      api(`/api/v1/repair-orders/${id}/comments`, {
+        method: 'POST',
+        idempotencyKey: crypto.randomUUID(),
+        body: { body: comment, customerVisible },
+      }),
+    onSuccess: () => {
+      setComment('');
+      setCustomerVisible(false);
+      void qc.invalidateQueries({ queryKey: ['ro', id] });
+    },
+  });
+
+  /** Single chronological activity feed — status changes + comments + notifications + ledger. */
+  const feed = useMemo(() => {
+    if (!ro) return [];
+    type FeedItem = { at: string; kind: string; node: React.ReactNode };
+    const items: FeedItem[] = [];
+    for (const h of ro.history) {
+      items.push({
+        at: h.occurred_at,
+        kind: 'status',
+        node: (
+          <div>
+            <span className="font-semibold">{h.to_status.replaceAll('_', ' ')}</span>
+            <span style={{ color: 'var(--ink-600)' }}> — {h.actor_name} ({h.actor_role.replaceAll('_', ' ')})</span>
+            {h.reason && <div className="text-sm" style={{ color: 'var(--ink-600)' }}>{h.reason}</div>}
+          </div>
+        ),
+      });
+    }
+    for (const c of ro.comments) {
+      items.push({
+        at: c.created_at,
+        kind: 'comment',
+        node: (
+          <div>
+            <span className="font-semibold">{c.author_name}</span>
+            {c.customer_visible && (
+              <span className="ml-2 px-1.5 py-0.5 rounded text-[11px] font-bold" style={{ background: 'var(--wf-loan)', color: 'var(--ink-900)' }}>
+                CUSTOMER-VISIBLE
+              </span>
+            )}
+            <div className="text-sm">{c.body}</div>
+          </div>
+        ),
+      });
+    }
+    for (const n of ro.notifications) {
+      items.push({
+        at: n.attempted_at,
+        kind: 'notify',
+        node: (
+          <div className="text-sm" style={{ color: 'var(--ink-600)' }}>
+            {n.note_code} via {n.channel} to <span className="mono">{n.recipient}</span> —{' '}
+            <span style={{ color: n.status === 'SENT' ? 'var(--sla-good)' : 'var(--emtel-red-text)', fontWeight: 600 }}>{n.status}</span>
+          </div>
+        ),
+      });
+    }
+    for (const l of ro.ledger) {
+      items.push({
+        at: l.posted_at,
+        kind: 'ledger',
+        node: (
+          <div className="text-sm" style={{ color: 'var(--ink-600)' }}>
+            Stock: {l.movement_type.replaceAll('_', ' ')} · {l.from_location} → {l.to_location} (<span className="mono">{l.imei}</span>)
+          </div>
+        ),
+      });
+    }
+    return items.sort((a, b) => a.at.localeCompare(b.at));
+  }, [ro]);
+
+  if (isLoading) return <SkeletonRows rows={10} />;
+  if (isError || !ro) return <ErrorState message="Could not load repair order" onRetry={() => refetch()} />;
+
+  const kindDot: Record<string, string> = {
+    status: 'var(--wf-warranty)',
+    comment: 'var(--ink-400)',
+    notify: 'var(--sla-amber)',
+    ledger: 'var(--wf-oow)',
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      {/* Header */}
+      <div className="card p-5">
+        <div className="flex items-center gap-4 flex-wrap">
+          <h1 className="text-xl font-bold mono">{ro.ro_number}</h1>
+          <WorkflowChip type={ro.workflow_type} />
+          <SlaChip state={ro.sla_state} />
+          {ro.payment_status && (
+            <span className="px-2 py-0.5 rounded-full text-xs font-semibold border" style={{ borderColor: 'var(--line)' }}>
+              Payment: {ro.payment_status}
+            </span>
+          )}
+          <div className="ml-auto text-sm" style={{ color: 'var(--ink-600)' }}>
+            {ro.store_name}{ro.center_name ? ` → ${ro.center_name}` : ''} · captured {fmtMU(ro.created_at)}
+          </div>
+        </div>
+        <div className="flex gap-6 mt-2 text-sm flex-wrap">
+          <span>{ro.customer_name}{ro.customer_type === 'CORPORATE' ? ' (Corporate)' : ''}</span>
+          {ro.msisdn && <MonoId value={ro.msisdn} />}
+          <span>{ro.brand} {ro.model}</span>
+          <span>IMEI <MonoId value={ro.current_imei} /></span>
+        </div>
+        <JourneyRail
+          status={ro.status}
+          workflowType={ro.workflow_type}
+          slaState={ro.sla_state}
+          loanActive={Boolean(ro.loan_active)}
+          history={ro.history}
+          size="full"
+        />
+      </div>
+
+      <div className="flex gap-4 items-start">
+        {/* Activity feed — 60% */}
+        <div className="card p-5 flex-[3] flex flex-col gap-3">
+          <h2 className="font-semibold">Activity</h2>
+          <div className="flex flex-col gap-3">
+            {feed.map((f, i) => (
+              <div key={i} className="flex gap-3">
+                <div className="flex flex-col items-center pt-1.5">
+                  <div className="w-2.5 h-2.5 rounded-full" style={{ background: kindDot[f.kind] }} />
+                  {i < feed.length - 1 && <div className="w-px flex-1 mt-1" style={{ background: 'var(--line)' }} />}
+                </div>
+                <div className="pb-1 flex-1">
+                  {f.node}
+                  <div className="text-xs mono" style={{ color: 'var(--ink-400)' }}>{fmtMU(f.at)}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+          {/* Composer */}
+          <div className="border-t pt-3 flex flex-col gap-2" style={{ borderColor: 'var(--line)' }}>
+            <textarea rows={2} placeholder="Add a comment…" value={comment} onChange={(e) => setComment(e.target.value)} />
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" className="w-auto" checked={customerVisible} onChange={(e) => setCustomerVisible(e.target.checked)} />
+                Customer-visible (sends Note_03 SMS)
+              </label>
+              <button type="button" className="btn-secondary ml-auto" disabled={!comment.trim() || addComment.isPending} onClick={() => addComment.mutate()}>
+                Post
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Actions panel — 40%, rendered from machine's allowed events */}
+        <div className="flex-[2] flex flex-col gap-4">
+          <div className="card p-5 flex flex-col gap-2">
+            <h2 className="font-semibold">Actions</h2>
+            {ro.allowedEvents.length === 0 && (
+              <div className="text-sm" style={{ color: 'var(--ink-400)' }}>
+                {ro.status === 'REPAIR_CLOSED' ? 'This repair order is closed.' : 'No actions available for your role at this stage.'}
+              </div>
+            )}
+            {ro.allowedEvents.map((a) => (
+              <div key={a.event}>
+                <button
+                  type="button"
+                  className={a.enabled ? 'btn-primary w-full' : 'btn-secondary w-full opacity-60 cursor-not-allowed'}
+                  disabled={!a.enabled || transition.isPending}
+                  onClick={() => {
+                    const payload = payloadFor(a.event);
+                    if (payload !== null) transition.mutate({ event: a.event, payload });
+                  }}
+                >
+                  {a.label}
+                </button>
+                {!a.enabled && a.disabledReason && (
+                  <div className="text-xs mt-1" style={{ color: 'var(--emtel-red-text)' }}>{a.disabledReason}</div>
+                )}
+              </div>
+            ))}
+            {actionError && (
+              <div className="text-sm px-3 py-2 rounded-lg" style={{ background: 'var(--sla-red-bg)', color: 'var(--emtel-red-text)' }}>
+                {actionError}
+              </div>
+            )}
+          </div>
+          <div className="card p-5">
+            <h2 className="font-semibold mb-2">SLA</h2>
+            <div className="text-sm" style={{ color: 'var(--ink-600)' }}>
+              Due {ro.sla_due_at ? fmtMU(ro.sla_due_at) : '—'} · clock pauses during quote approval and customer pickup.
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
