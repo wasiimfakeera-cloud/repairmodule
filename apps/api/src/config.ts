@@ -1,5 +1,17 @@
-import 'dotenv/config';
+import { config as loadEnv } from 'dotenv';
+import fs from 'node:fs';
 import path from 'node:path';
+
+// Load the nearest .env walking up from cwd (workspace scripts run from apps/api)
+let dir = process.cwd();
+for (let i = 0; i < 4; i++) {
+  const candidate = path.join(dir, '.env');
+  if (fs.existsSync(candidate)) {
+    loadEnv({ path: candidate });
+    break;
+  }
+  dir = path.dirname(dir);
+}
 
 function env(name: string, fallback?: string): string {
   const v = process.env[name] ?? fallback;

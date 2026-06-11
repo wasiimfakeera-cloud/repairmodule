@@ -141,7 +141,7 @@ export function RoDetail() {
         node: (
           <div>
             <span className="font-semibold">{h.to_status.replaceAll('_', ' ')}</span>
-            <span style={{ color: 'var(--ink-600)' }}> — {h.actor_name} ({h.actor_role.replaceAll('_', ' ')})</span>
+            <span style={{ color: 'var(--ink-600)' }}> — {h.actor_name} ({(h.actor_role ?? '').replaceAll('_', ' ')})</span>
             {h.reason && <div className="text-sm" style={{ color: 'var(--ink-600)' }}>{h.reason}</div>}
           </div>
         ),
