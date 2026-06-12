@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Send } from 'lucide-react';
 import { api, ApiProblem } from '../lib/api';
 import { JourneyRail } from '../components/JourneyRail';
 import type { HistoryEntry } from '../components/JourneyRail';
@@ -115,6 +116,7 @@ export function RoDetail() {
   const [customerVisible, setCustomerVisible] = useState(false);
   const [actionError, setActionError] = useState('');
   const [referOpen, setReferOpen] = useState(false);
+  const [notifyOpen, setNotifyOpen] = useState(false);
 
   const { data: ro, isLoading, isError, refetch } = useQuery({
     queryKey: ['ro', id],
@@ -323,6 +325,16 @@ export function RoDetail() {
               </div>
             )}
           </div>
+          {/* Customer notification — compose, edit & send at any step */}
+          <div className="card p-5 flex flex-col gap-2">
+            <h2 className="font-semibold">Customer notification</h2>
+            <div className="text-sm" style={{ color: 'var(--ink-600)' }}>
+              Send an SMS or email update. The message is auto-drafted for the current step and fully editable before sending.
+            </div>
+            <button type="button" className="btn-secondary inline-flex items-center justify-center gap-2" onClick={() => setNotifyOpen(true)}>
+              <Send size={15} /> Compose &amp; send notification
+            </button>
+          </div>
           {ro.quotes.length > 0 && (
             <div className="card p-5">
               <h2 className="font-semibold mb-2">Quote</h2>
@@ -418,6 +430,163 @@ export function RoDetail() {
           }}
         />
       )}
+
+      {notifyOpen && (
+        <NotifyModal
+          roId={id!}
+          onClose={() => setNotifyOpen(false)}
+          onSent={() => {
+            setNotifyOpen(false);
+            void qc.invalidateQueries({ queryKey: ['ro', id] });
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+interface DraftResponse {
+  intent: RoStatus;
+  keySteps: { intent: RoStatus; label: string }[];
+  recipient: { sms: string | null; email: string | null };
+  cc: string | null;
+  draft: { sms: string; emailSubject: string; emailBody: string };
+}
+
+/** Notification composer — pick step + channel(s), edit the auto-draft, send. */
+function NotifyModal({ roId, onClose, onSent }: { roId: string; onClose: () => void; onSent: () => void }) {
+  const [intent, setIntent] = useState<RoStatus | ''>('');
+  const [channels, setChannels] = useState<('SMS' | 'EMAIL')[]>([]);
+  const [smsBody, setSmsBody] = useState('');
+  const [emailSubject, setEmailSubject] = useState('');
+  const [emailBody, setEmailBody] = useState('');
+  const [edited, setEdited] = useState(false);
+  const [error, setError] = useState('');
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['notif-draft', roId, intent],
+    queryFn: () => api<DraftResponse>(`/api/v1/repair-orders/${roId}/notification-draft${intent ? `?intent=${intent}` : ''}`),
+  });
+
+  // Prefill draft text whenever a fresh draft arrives and the user hasn't edited it
+  useMemo(() => {
+    if (data && !edited) {
+      setSmsBody(data.draft.sms);
+      setEmailSubject(data.draft.emailSubject);
+      setEmailBody(data.draft.emailBody);
+      if (channels.length === 0) {
+        const initial: ('SMS' | 'EMAIL')[] = [];
+        if (data.recipient.sms) initial.push('SMS');
+        if (data.recipient.email) initial.push('EMAIL');
+        setChannels(initial);
+      }
+    }
+  }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const send = useMutation({
+    mutationFn: () =>
+      api<{ results: { channel: string; status: string }[] }>(`/api/v1/repair-orders/${roId}/send-notification`, {
+        method: 'POST',
+        idempotencyKey: crypto.randomUUID(),
+        body: { channels, intent, smsBody, emailSubject, emailBody },
+      }),
+    onSuccess: (r) => {
+      const failed = r.results.filter((x) => x.status !== 'SENT');
+      if (failed.length) setError(`Some channels did not send: ${failed.map((f) => `${f.channel}=${f.status}`).join(', ')}`);
+      else onSent();
+    },
+    onError: (e) => setError(e instanceof ApiProblem ? e.message : 'Send failed'),
+  });
+
+  const toggle = (ch: 'SMS' | 'EMAIL') =>
+    setChannels((cur) => (cur.includes(ch) ? cur.filter((c) => c !== ch) : [...cur, ch]));
+
+  const smsMissing = channels.includes('SMS') && !data?.recipient.sms;
+  const emailMissing = channels.includes('EMAIL') && !data?.recipient.email;
+  const canSend =
+    channels.length > 0 && !smsMissing && !emailMissing &&
+    (!channels.includes('SMS') || smsBody.trim().length > 0) &&
+    (!channels.includes('EMAIL') || emailBody.trim().length > 0) &&
+    !send.isPending;
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center" style={{ background: 'rgb(17 17 17 / 0.4)' }} onClick={onClose}>
+      <div className="card p-6 w-[40rem] max-h-[90vh] overflow-auto flex flex-col gap-4" onClick={(e) => e.stopPropagation()}>
+        <h2 className="font-semibold text-lg">Send customer notification</h2>
+
+        <label className="text-sm font-medium">
+          Step / message
+          {isLoading && !data ? (
+            <div className="skeleton h-9 w-full mt-1" />
+          ) : (
+            <select
+              value={intent || data?.intent || ''}
+              onChange={(e) => { setIntent(e.target.value as RoStatus); setEdited(false); }}
+            >
+              {data?.keySteps.map((s) => (
+                <option key={s.intent} value={s.intent}>{s.label}</option>
+              ))}
+            </select>
+          )}
+        </label>
+
+        <div className="flex gap-3">
+          {(['SMS', 'EMAIL'] as const).map((ch) => {
+            const target = ch === 'SMS' ? data?.recipient.sms : data?.recipient.email;
+            return (
+              <label
+                key={ch}
+                className="flex items-center gap-2 text-sm px-3 py-2 rounded-lg border flex-1"
+                style={{
+                  borderColor: channels.includes(ch) ? 'var(--emtel-red)' : 'var(--line)',
+                  background: channels.includes(ch) ? 'var(--emtel-red-tint)' : 'var(--surface-1)',
+                  opacity: target ? 1 : 0.5,
+                }}
+              >
+                <input type="checkbox" className="w-auto" checked={channels.includes(ch)} disabled={!target} onChange={() => toggle(ch)} />
+                <span className="font-medium">{ch === 'SMS' ? 'SMS' : 'Email'}</span>
+                <span className="mono text-xs ml-auto" style={{ color: 'var(--ink-400)' }}>
+                  {target ?? 'no address on file'}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+        {data?.cc && (
+          <div className="text-xs" style={{ color: 'var(--ink-400)' }}>
+            Corporate customer — email will CC the account manager ({data.cc}).
+          </div>
+        )}
+
+        {channels.includes('SMS') && (
+          <label className="text-sm font-medium">
+            SMS message <span style={{ color: 'var(--ink-400)' }}>({smsBody.length} chars)</span>
+            <textarea rows={3} value={smsBody} onChange={(e) => { setSmsBody(e.target.value); setEdited(true); }} />
+          </label>
+        )}
+        {channels.includes('EMAIL') && (
+          <>
+            <label className="text-sm font-medium">
+              Email subject
+              <input value={emailSubject} onChange={(e) => { setEmailSubject(e.target.value); setEdited(true); }} />
+            </label>
+            <label className="text-sm font-medium">
+              Email body
+              <textarea rows={7} value={emailBody} onChange={(e) => { setEmailBody(e.target.value); setEdited(true); }} />
+            </label>
+          </>
+        )}
+
+        {error && (
+          <div className="text-sm px-3 py-2 rounded-lg" style={{ background: 'var(--sla-red-bg)', color: 'var(--emtel-red-text)' }}>{error}</div>
+        )}
+        <div className="flex gap-2 justify-end">
+          <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn-primary inline-flex items-center gap-2" disabled={!canSend} onClick={() => send.mutate()}>
+            <Send size={15} /> {send.isPending ? 'Sending…' : `Send ${channels.join(' + ') || 'notification'}`}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

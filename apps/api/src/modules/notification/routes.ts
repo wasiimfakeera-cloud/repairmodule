@@ -1,11 +1,120 @@
 /** Notification admin: log viewer, resend (audited), template editor with versioning + placeholder validation. */
 import { Router } from 'express';
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 import { requireRole } from '../../middleware/auth.js';
 import { ApiError } from '../../middleware/error.js';
 import { getPool, sql } from '../../db/pool.js';
+import { getNotifyAdapter } from '../../adapters/index.js';
+import { logger } from '../../logger.js';
+import { maskMsisdn, RO_STATUSES } from '@rms/shared';
+import type { RoStatus } from '@rms/shared';
+import { buildDraft, KEY_STEPS, loadRoForDraft } from './draft.js';
 
 export const notificationRouter = Router();
+
+// ── On-demand composer: generate an editable draft for a key step ──
+notificationRouter.get('/repair-orders/:id/notification-draft', async (req, res) => {
+  const ro = await loadRoForDraft(Number(req.params.id));
+  if (!ro) throw new ApiError(404, 'RO_NOT_FOUND', 'Repair order not found');
+  const intentParam = String(req.query.intent ?? ro.status);
+  const intent = (RO_STATUSES as readonly string[]).includes(intentParam)
+    ? (intentParam as RoStatus)
+    : ro.status;
+  res.json({
+    intent,
+    keySteps: KEY_STEPS,
+    recipient: { sms: ro.msisdn, email: ro.email },
+    cc: ro.customer_type === 'CORPORATE' ? ro.account_manager_email : null,
+    draft: buildDraft(intent, ro),
+  });
+});
+
+const SendSchema = z
+  .object({
+    channels: z.array(z.enum(['SMS', 'EMAIL'])).min(1),
+    intent: z.string().max(40).optional(),
+    smsBody: z.string().max(640).optional(),
+    emailSubject: z.string().max(200).optional(),
+    emailBody: z.string().max(4000).optional(),
+  })
+  .refine((v) => !v.channels.includes('SMS') || (v.smsBody && v.smsBody.trim().length > 0), {
+    message: 'smsBody required when SMS selected',
+    path: ['smsBody'],
+  })
+  .refine((v) => !v.channels.includes('EMAIL') || (v.emailBody && v.emailBody.trim().length > 0), {
+    message: 'emailBody required when EMAIL selected',
+    path: ['emailBody'],
+  });
+
+/** Manually send a (user-edited) notification on a key step. Logged + audited. */
+notificationRouter.post(
+  '/repair-orders/:id/send-notification',
+  requireRole('STORE_AGENT', 'CX_AGENT', 'REPAIR_CENTER_STAFF', 'WAREHOUSE_MANAGER'),
+  async (req, res) => {
+    const input = SendSchema.parse(req.body);
+    const ro = await loadRoForDraft(Number(req.params.id));
+    if (!ro) throw new ApiError(404, 'RO_NOT_FOUND', 'Repair order not found');
+    const cc = ro.customer_type === 'CORPORATE' ? ro.account_manager_email : null;
+    const notify = getNotifyAdapter();
+    const pool = await getPool();
+    const results: { channel: string; status: string; recipient: string | null }[] = [];
+
+    for (const channel of input.channels) {
+      const recipient = channel === 'SMS' ? ro.msisdn : ro.email;
+      if (!recipient) {
+        results.push({ channel, status: 'NO_RECIPIENT', recipient: null });
+        continue;
+      }
+      const body = channel === 'SMS' ? input.smsBody! : input.emailBody!;
+      let status: 'SENT' | 'FAILED' = 'SENT';
+      let gatewayMsgId: string | null = null;
+      let errorDetail: string | null = null;
+      try {
+        const result =
+          channel === 'SMS'
+            ? await notify.sendSMS({ to: recipient, body })
+            : await notify.sendEmail({ to: recipient, cc: cc ?? undefined, subject: input.emailSubject ?? '', body });
+        gatewayMsgId = result.gatewayMsgId;
+      } catch (err) {
+        status = 'FAILED';
+        errorDetail = (err as Error).message;
+      }
+
+      const log = pool.request();
+      log.input('ro', sql.BigInt, ro.repair_order_id);
+      log.input('code', sql.VarChar(10), 'MANUAL');
+      log.input('ch', sql.VarChar(6), channel);
+      log.input('rcpt', sql.NVarChar(160), recipient);
+      log.input('cc', sql.NVarChar(160), channel === 'EMAIL' ? cc : null);
+      log.input('hash', sql.Char(64), createHash('sha256').update(body).digest('hex'));
+      log.input('body', sql.NVarChar(sql.MAX), body);
+      log.input('status', sql.VarChar(10), status);
+      log.input('gw', sql.VarChar(80), gatewayMsgId);
+      log.input('err', sql.NVarChar(400), errorDetail);
+      await log.query(`
+        INSERT INTO rms.Notification_Log
+          (repair_order_id, note_code, channel, recipient, cc_recipient, template_version, body_hash, rendered_body, status, gateway_msg_id, error_detail)
+        VALUES (@ro, @code, @ch, @rcpt, @cc, 0, @hash, @body, @status, @gw, @err)`);
+
+      const audit = pool.request();
+      audit.input('actor', sql.BigInt, req.user!.userId);
+      audit.input('entity', sql.BigInt, ro.repair_order_id);
+      audit.input('after', sql.NVarChar(sql.MAX), JSON.stringify({ channel, intent: input.intent ?? ro.status, status }));
+      await audit.query(`
+        INSERT INTO rms.Audit_Event (actor_user_id, action, entity_type, entity_id, after_json)
+        VALUES (@actor, 'MANUAL_NOTIFICATION', 'Repair_Order', @entity, @after)`);
+
+      logger.info(
+        { ro: ro.ro_number, channel, to: channel === 'SMS' ? maskMsisdn(recipient) : '[email masked]', status },
+        'manual notification sent',
+      );
+      results.push({ channel, status, recipient });
+    }
+
+    res.status(202).json({ results });
+  },
+);
 
 const ALLOWED_PLACEHOLDERS = new Set(['customerName', 'roNumber', 'device', 'store', 'status', 'comment']);
 
