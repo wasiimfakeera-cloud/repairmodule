@@ -22,17 +22,20 @@ repairRouter.get('/lookup/device/:imei', async (req, res) => {
 
 /**
  * Lookup a device by POS Sales Transaction Number.
- * The Main POS query/API is not yet available (Enhancement 2) — this endpoint
- * returns `pending: true` so the UI offers manual IMEI/device capture meanwhile.
- * When the POS API lands, resolve the IMEI + device details here.
+ * The Main POS query/API is not yet available (Enhancement 2); until then this
+ * resolves against a curated mock POS dataset so the flow can be verified. When
+ * the real POS API lands, only the adapter's lookupDeviceBySalesTxn changes.
  */
 repairRouter.get('/lookup/sales-txn/:txn', async (req, res) => {
   const txn = String(req.params.txn);
+  const device = await getPosAdapter().lookupDeviceBySalesTxn(txn);
   res.json({
     salesTxnNo: txn,
-    pending: true,
-    message: 'POS sales-transaction lookup is not yet available — capture the IMEI and device details manually.',
-    device: null,
+    found: Boolean(device),
+    device,
+    message: device
+      ? null
+      : 'No device found for this sales transaction number. Try IMEI search or enter the device details manually.',
   });
 });
 

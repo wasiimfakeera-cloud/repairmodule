@@ -4,6 +4,8 @@ export interface PosDeviceInfo {
   imei: string;
   brand: string;
   model: string;
+  deviceType: 'HANDSET' | 'FIXED_WIRELESS' | null;
+  salesTxnNo: string | null;
   posInvoiceNo: string | null;
   saleDate: string | null; // ISO date
   warrantyEnd: string | null;
@@ -15,6 +17,7 @@ export interface PosDeviceInfo {
 
 export interface PosAdapter {
   lookupDeviceByIMEI(imei: string): Promise<PosDeviceInfo | null>;
+  lookupDeviceBySalesTxn(salesTxnNo: string): Promise<PosDeviceInfo | null>;
   postStockMovement(args: { imei: string; movement: string; reference: string }): Promise<{ posRef: string }>;
   createSalesReturn(args: { invoiceNo: string; imei: string; amountCents: number }): Promise<{ creditNoteRef: string }>;
   getExchangePoolStock(model: string): Promise<{ imei: string; model: string }[]>;

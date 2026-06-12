@@ -7,10 +7,33 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getPool, sql } from '../db/pool.js';
 import { config } from '../config.js';
+import { findBySalesTxn, findByImeiInMock, type MockPosDevice } from './mockPosData.js';
 import type { ClmAdapter, ClmSubscriber, DmsAdapter, NotifyAdapter, PosAdapter, PosDeviceInfo } from './types.js';
+
+function fromMock(d: MockPosDevice): PosDeviceInfo {
+  const daysRemaining = Math.ceil((new Date(d.warrantyEnd).getTime() - Date.now()) / 86_400_000);
+  return {
+    imei: d.imei,
+    brand: d.brand,
+    model: d.model,
+    deviceType: d.deviceType,
+    salesTxnNo: d.salesTxnNo,
+    posInvoiceNo: d.posInvoiceNo,
+    saleDate: d.saleDate,
+    warrantyEnd: d.warrantyEnd,
+    storeOfSale: 'STORE:QB1',
+    inWarranty: daysRemaining > 0,
+    warrantyDaysRemaining: Math.max(0, daysRemaining),
+    supplierCode: null,
+  };
+}
 
 export const mockPos: PosAdapter = {
   async lookupDeviceByIMEI(imei): Promise<PosDeviceInfo | null> {
+    // Curated test devices first, then the seeded Device_Master mirror
+    const mock = findByImeiInMock(imei);
+    if (mock) return fromMock(mock);
+
     const pool = await getPool();
     const req = pool.request();
     req.input('imei', sql.VarChar(15), imei);
@@ -30,6 +53,8 @@ export const mockPos: PosAdapter = {
       imei: row.imei,
       brand: row.brand,
       model: row.model,
+      deviceType: null,
+      salesTxnNo: null,
       posInvoiceNo: row.pos_invoice_no,
       saleDate: row.sale_date ? new Date(row.sale_date).toISOString().slice(0, 10) : null,
       warrantyEnd: warrantyEnd ? warrantyEnd.toISOString().slice(0, 10) : null,
@@ -38,6 +63,10 @@ export const mockPos: PosAdapter = {
       warrantyDaysRemaining: Math.max(0, daysRemaining),
       supplierCode: row.supplier_code,
     };
+  },
+  async lookupDeviceBySalesTxn(salesTxnNo): Promise<PosDeviceInfo | null> {
+    const mock = findBySalesTxn(salesTxnNo);
+    return mock ? fromMock(mock) : null;
   },
   async postStockMovement({ reference }) {
     return { posRef: `POSMV-${reference}-${randomUUID().slice(0, 8)}` };

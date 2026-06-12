@@ -23,7 +23,12 @@ export type DeviceType = (typeof DEVICE_TYPES)[number];
 
 export const DEVICE_TYPE_LABELS: Record<DeviceType, string> = {
   HANDSET: 'Handset',
-  FIXED_WIRELESS: 'Fixed Wireless Device',
+  FIXED_WIRELESS: 'Fixed Wireless',
+};
+
+export const DEVICE_TYPE_DESCRIPTIONS: Record<DeviceType, string> = {
+  HANDSET: 'Mobile Phones, Tablets, Wearables...',
+  FIXED_WIRELESS: 'Router, Camera, Wifi Extenders...',
 };
 
 /** Repair contact — the channel the repair module uses for customer notifications. */
