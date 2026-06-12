@@ -28,6 +28,14 @@
   --wf-obf:      #D7A900;   /* gold   */
   --wf-loan:     #BED600;   /* lime — always paired with ink text for contrast */
 
+  /* Very-light secondary tints — derived from the brand secondary palette,
+     used for section surfaces (accent-only rule respected: never standalone). */
+  --wf-warranty-tint: #E9F7F5;   /* teal   #00A599 → 8% */
+  --wf-oow-tint:      #F2ECF7;   /* purple #6F2C91 → 8% */
+  --wf-obf-tint:      #FBF4DC;   /* gold   #D7A900 → 10% */
+  --wf-loan-tint:     #F5F9DB;   /* lime   #BED600 → 12% */
+  --neutral-tint:     #F3F4F6;   /* grey   #D6D9DB → soft */
+
   --radius-card: 12px; --radius-chip: 999px;
   --shadow-1: 0 1px 2px rgb(17 17 17 / .06), 0 1px 8px rgb(17 17 17 / .05);
   --focus-ring: 0 0 0 3px rgb(255 0 0 / .30);
@@ -48,4 +56,10 @@
   --sla-red-bg: #3A1414;
   --emtel-red-text: #FF6B6B;
   --shadow-1: 0 1px 2px rgb(0 0 0 / .5);
+  /* muted section tints for dark mode */
+  --wf-warranty-tint: #15211F;
+  --wf-oow-tint:      #1E1822;
+  --wf-obf-tint:      #211D12;
+  --wf-loan-tint:     #1C1F12;
+  --neutral-tint:     #1F1F22;
 }

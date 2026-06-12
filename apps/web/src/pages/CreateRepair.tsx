@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Building2, Check, Pencil, Search, Smartphone, User, Wifi } from 'lucide-react';
+import {
+  Building2, Check, CheckCircle2, Circle, GitBranch, Pencil, Phone, Search, Smartphone, User, Wrench, Wifi,
+} from 'lucide-react';
 import { api, ApiProblem } from '../lib/api';
 import { MonoId } from '../components/ui';
 import { isValidImei, FAULT_CATEGORIES, DEVICE_TYPES, DEVICE_TYPE_LABELS, DEVICE_TYPE_DESCRIPTIONS } from '@rms/shared';
@@ -224,12 +226,14 @@ export function CreateRepair() {
   );
 
   return (
-    <div className="max-w-3xl flex flex-col gap-4">
-      <h1 className="text-xl font-bold">Create repair order</h1>
+    <div className="max-w-3xl flex flex-col gap-4 pb-24">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">Create repair order</h1>
+        <p className="text-sm" style={{ color: 'var(--ink-600)' }}>Capture a device, identify the customer, and log the fault — in under 90 seconds.</p>
+      </div>
 
       {/* 1 — Device */}
-      <section className="card p-5 flex flex-col gap-3">
-        <h2 className="font-semibold">1 · Device</h2>
+      <Section num={1} title="Device" subtitle="Identify the unit to repair" accent="--wf-warranty" tint="--wf-warranty-tint" icon={<Smartphone size={18} />}>
 
         {/* Device type with descriptions */}
         <div>
@@ -331,11 +335,10 @@ export function CreateRepair() {
           Override warranty decision (logged & Admin-reportable)
         </label>
         {warrantyOverride && <input placeholder="Mandatory override reason" value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />}
-      </section>
+      </Section>
 
       {/* 2 — Customer (CRM lookup) */}
-      <section className="card p-5 flex flex-col gap-3">
-        <h2 className="font-semibold">2 · Customer</h2>
+      <Section num={2} title="Customer" subtitle="Look up the account from CRM by mobile number" accent="--wf-oow" tint="--wf-oow-tint" icon={<User size={18} />}>
 
         {!crm?.found && !manualMode && (
           <div className="flex items-end gap-2">
@@ -387,27 +390,30 @@ export function CreateRepair() {
             <button type="button" className="btn-secondary text-xs self-start" onClick={resetCustomer}>← Back to CRM lookup</button>
           </div>
         )}
-      </section>
+      </Section>
 
       {/* 2b — Repair contact — only when a CRM customer is selected */}
       {crm?.found && (
-        <section className="card p-5 flex flex-col gap-3">
-          <div>
-            <h2 className="font-semibold">Repair contact</h2>
-            <div className="text-sm" style={{ color: 'var(--ink-600)' }}>Pre-filled from CRM and editable. All repair notifications (SMS / email) are sent to this contact.</div>
-          </div>
+        <Section
+          badgeIcon={<Phone size={15} />}
+          title="Repair contact"
+          subtitle="Pre-filled from CRM, editable — all repair notifications (SMS / email) go here"
+          accent="--wf-loan"
+          tint="--wf-loan-tint"
+          ink
+          icon={<Phone size={18} />}
+        >
           <div className="grid grid-cols-2 gap-3">
             <label className="text-sm font-medium">Repair contact person<input value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="Contact name" /></label>
             <label className="text-sm font-medium">Repair contact number<input className="mono" value={contactNumber} maxLength={15} onChange={(e) => setContactNumber(e.target.value.replace(/\D/g, ''))} placeholder="Mobile for updates" /></label>
             <label className="text-sm font-medium col-span-2">Repair contact email<input type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} placeholder="Email for updates" /></label>
           </div>
           {!contactReady && <div className="text-xs" style={{ color: 'var(--emtel-red-text)' }}>A repair contact person is required.</div>}
-        </section>
+        </Section>
       )}
 
       {/* 3 — Fault & condition */}
-      <section className="card p-5 flex flex-col gap-3">
-        <h2 className="font-semibold">3 · Fault & condition</h2>
+      <Section num={3} title="Fault & condition" subtitle="What's wrong, and the device's condition on drop-off" accent="--wf-obf" tint="--wf-obf-tint" icon={<Wrench size={18} />}>
         <div className="grid grid-cols-2 gap-3">
           <label className="text-sm font-medium">
             Fault category
@@ -422,11 +428,10 @@ export function CreateRepair() {
           <div className="flex items-center gap-2"><span className="w-28" style={{ color: 'var(--ink-600)' }}>Housing</span>{['OK', 'SCRATCHED', 'DENTED'].map((v) => checklistOption('housing', v, v))}</div>
           <div className="flex items-center gap-2"><span className="w-28" style={{ color: 'var(--ink-600)' }}>Liquid indicator</span>{['CLEAR', 'TRIGGERED'].map((v) => checklistOption('liquidIndicator', v, v))}</div>
         </div>
-      </section>
+      </Section>
 
       {/* 4 — Workflow */}
-      <section className="card p-5 flex flex-col gap-3">
-        <h2 className="font-semibold">4 · Workflow</h2>
+      <Section num={4} title="Workflow" subtitle="How this repair is routed" accent="--ink-400" tint="--neutral-tint" icon={<GitBranch size={18} />}>
         <div className="flex gap-2">
           {(['WARRANTY', 'OOW', 'OBF'] as const).map((w) => (
             <button key={w} type="button" className="px-4 py-2 rounded-lg border font-medium text-sm" style={seg(workflowType === w)} onClick={() => setWorkflowType(w)}>
@@ -439,16 +444,79 @@ export function CreateRepair() {
           {workflowType === 'OOW' && 'Head office diagnoses and issues a quote for customer approval before any repair starts.'}
           {workflowType === 'OBF' && 'Out-of-box failure — immediate replacement from store/requisitioned stock.'}
         </div>
-      </section>
+      </Section>
 
-      {/* 5 — Capture */}
       {error && <div className="px-4 py-3 rounded-lg text-sm" style={{ background: 'var(--sla-red-bg)', color: 'var(--emtel-red-text)' }}>{error}</div>}
-      {!deviceReady && <div className="text-sm" style={{ color: 'var(--ink-400)' }}>Resolve a device (IMEI, sales transaction, or manual entry) to continue.</div>}
-      {deviceReady && !customerReady && <div className="text-sm" style={{ color: 'var(--ink-400)' }}>Look up or enter the customer to enable capture.</div>}
-      <button type="button" className="btn-primary self-start px-8 py-3 text-base" disabled={!canCapture} onClick={() => capture.mutate()}>
-        {capture.isPending ? 'Capturing…' : 'Capture repair order'}
-      </button>
+
+      {/* Sticky progress + capture bar */}
+      <div
+        className="sticky bottom-0 -mx-5 px-5 py-3 flex items-center gap-4 flex-wrap"
+        style={{ background: 'color-mix(in srgb, var(--surface-1) 92%, transparent)', borderTop: '1px solid var(--line)', backdropFilter: 'blur(6px)' }}
+      >
+        <div className="flex items-center gap-2 flex-wrap">
+          <ReadyChip ok={deviceReady} label="Device" />
+          <ReadyChip ok={customerReady} label="Customer" />
+          {crm?.found && <ReadyChip ok={contactReady} label="Contact" />}
+          <ReadyChip ok={faultDescription.length >= 5} label="Fault" />
+        </div>
+        <button type="button" className="btn-primary ml-auto px-8 py-3 text-base" disabled={!canCapture} onClick={() => capture.mutate()}>
+          {capture.isPending ? 'Capturing…' : 'Capture repair order'}
+        </button>
+      </div>
     </div>
+  );
+}
+
+/** Section shell — coloured by step using very-light brand secondary tints. */
+function Section({
+  num, badgeIcon, title, subtitle, accent, tint, ink, icon, children,
+}: {
+  num?: number;
+  badgeIcon?: React.ReactNode;
+  title: string;
+  subtitle?: string;
+  accent: string;
+  tint: string;
+  ink?: boolean;
+  icon?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section
+      className="card overflow-hidden"
+      style={{ background: `var(${tint})`, borderLeft: `4px solid var(${accent})` }}
+    >
+      <header className="flex items-center gap-3 px-5 py-3" style={{ borderBottom: '1px solid var(--line)' }}>
+        <span
+          className="w-7 h-7 rounded-full flex items-center justify-center text-sm font-bold shrink-0"
+          style={{ background: `var(${accent})`, color: ink ? 'var(--ink-900)' : '#fff' }}
+        >
+          {badgeIcon ?? num}
+        </span>
+        <div className="flex-1">
+          <h2 className="font-semibold leading-tight">{title}</h2>
+          {subtitle && <div className="text-xs" style={{ color: 'var(--ink-600)' }}>{subtitle}</div>}
+        </div>
+        {icon && <span style={{ color: `var(${accent})`, opacity: 0.85 }}>{icon}</span>}
+      </header>
+      <div className="px-5 pb-5 pt-4 flex flex-col gap-3">{children}</div>
+    </section>
+  );
+}
+
+/** Readiness pill in the sticky footer. */
+function ReadyChip({ ok, label }: { ok: boolean; label: string }) {
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
+      style={{
+        background: ok ? 'var(--wf-warranty-tint)' : 'var(--surface-2)',
+        color: ok ? 'var(--sla-good)' : 'var(--ink-400)',
+      }}
+    >
+      {ok ? <CheckCircle2 size={14} /> : <Circle size={14} />}
+      {label}
+    </span>
   );
 }
 
