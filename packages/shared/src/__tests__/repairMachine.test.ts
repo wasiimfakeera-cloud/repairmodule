@@ -33,14 +33,32 @@ describe('repair machine — every transition', () => {
   });
 
   it('rejects wrong role', () => {
-    const res = evaluateTransition('REPAIR_CAPTURED', 'ACCEPT_DEVICE', ['AUDITOR'], base);
+    const res = evaluateTransition('REPAIR_CAPTURED', 'DISPATCH_TO_HO', ['AUDITOR'], base);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.failure.code).toBe('ROLE_FORBIDDEN');
   });
 
   it('ADMIN can fire any legal transition', () => {
-    const res = evaluateTransition('REPAIR_CAPTURED', 'ACCEPT_DEVICE', ['ADMIN'], base);
+    const res = evaluateTransition('REPAIR_CAPTURED', 'DISPATCH_TO_HO', ['ADMIN'], base);
     expect(res.ok).toBe(true);
+  });
+
+  it('HO can choose in-house repair or service-centre referral from diagnosis', () => {
+    const inHouse = evaluateTransition('UNDER_DIAGNOSIS', 'REPAIR_IN_HOUSE', ['REPAIR_CENTER_STAFF'], base);
+    const refer = evaluateTransition('UNDER_DIAGNOSIS', 'REFER_TO_SERVICE_CENTER', ['REPAIR_CENTER_STAFF'], base);
+    expect(inHouse.ok).toBe(true);
+    expect(refer.ok).toBe(true);
+  });
+
+  it('service-centre outcome routes to QC or not-repaired', () => {
+    expect(evaluateTransition('AT_SERVICE_CENTER', 'RECEIVE_REPAIRED_FROM_SC', ['REPAIR_CENTER_STAFF'], base).ok).toBe(true);
+    expect(evaluateTransition('AT_SERVICE_CENTER', 'RECEIVE_UNREPAIRED_FROM_SC', ['REPAIR_CENTER_STAFF'], base).ok).toBe(true);
+    expect(evaluateTransition('AT_SERVICE_CENTER', 'PROPOSE_EXCHANGE', ['REPAIR_CENTER_STAFF'], base).ok).toBe(true);
+  });
+
+  it('store agent cannot perform HO diagnosis steps', () => {
+    const res = evaluateTransition('HO_RECEIVED', 'START_DIAGNOSIS', ['STORE_AGENT'], base);
+    expect(res.ok).toBe(false);
   });
 
   it('closure blocked by active loan', () => {
@@ -63,7 +81,7 @@ describe('repair machine — every transition', () => {
   });
 
   it('quote flow rejected for WARRANTY orders', () => {
-    const res = evaluateTransition('REPAIR_ACCEPTED', 'REQUEST_QUOTE', ['REPAIR_CENTER_STAFF'], base);
+    const res = evaluateTransition('UNDER_DIAGNOSIS', 'REQUEST_QUOTE', ['REPAIR_CENTER_STAFF'], base);
     expect(res.ok).toBe(false);
   });
 

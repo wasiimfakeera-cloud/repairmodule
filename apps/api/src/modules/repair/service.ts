@@ -216,14 +216,60 @@ async function applySideEffects(
   user: AuthUser,
   tx: import('mssql').Transaction,
 ): Promise<void> {
-  if (event === 'ACCEPT_DEVICE') {
+  if (event === 'DISPATCH_TO_HO') {
+    await repo.insertLedger(
+      {
+        imei: ro.current_imei,
+        movementType: 'DISPATCH_TO_HQ',
+        fromLocation: `STORE:${ro.store_id}`,
+        toLocation: 'HQ:MAIN',
+        repairOrderId: ro.repair_order_id,
+        reference: ro.ro_number,
+        actorUserId: user.userId,
+      },
+      tx,
+    );
+  }
+
+  if (event === 'REFER_TO_SERVICE_CENTER') {
+    // bind the chosen external service centre to the RO
+    const req = tx.request();
+    req.input('id', sql.BigInt, ro.repair_order_id);
+    req.input('sc', sql.BigInt, Number(payload.serviceCenterId));
+    const upd = await req.query(`
+      UPDATE ro SET repair_center_id = rc.repair_center_id
+      FROM rms.Repair_Order ro
+      JOIN rms.Repair_Center rc ON rc.repair_center_id = @sc AND rc.active = 1
+      WHERE ro.repair_order_id = @id`);
+    if (upd.rowsAffected[0] !== 1) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Unknown or inactive service centre');
+    }
+  }
+
+  if (event === 'SEND_TO_SERVICE_CENTER') {
     await repo.insertLedger(
       {
         imei: ro.current_imei,
         movementType: 'DISPATCH_TO_CENTER',
-        fromLocation: `STORE:${ro.store_id}`,
-        toLocation: ro.repair_center_id ? `CENTER:${ro.repair_center_id}` : 'CENTER:RC1',
+        fromLocation: 'HQ:MAIN',
+        toLocation: `CENTER:${ro.repair_center_id ?? 1}`,
         repairOrderId: ro.repair_order_id,
+        reference: ro.ro_number,
+        actorUserId: user.userId,
+      },
+      tx,
+    );
+  }
+
+  if (event === 'RECEIVE_REPAIRED_FROM_SC' || event === 'RECEIVE_UNREPAIRED_FROM_SC') {
+    await repo.insertLedger(
+      {
+        imei: ro.current_imei,
+        movementType: 'RETURN_FROM_CENTER',
+        fromLocation: `CENTER:${ro.repair_center_id ?? 1}`,
+        toLocation: 'HQ:MAIN',
+        repairOrderId: ro.repair_order_id,
+        reference: ro.ro_number,
         actorUserId: user.userId,
       },
       tx,
@@ -387,31 +433,18 @@ async function applySideEffects(
       VALUES (@ro, @cn, @sc, @ref, @amt, @by)`);
   }
 
-  if (event === 'READY_FOR_PICKUP') {
-    await repo.insertLedger(
-      {
-        imei: ro.current_imei,
-        movementType: 'RETURN_FROM_CENTER',
-        fromLocation: ro.repair_center_id ? `CENTER:${ro.repair_center_id}` : 'CENTER:RC1',
-        toLocation: `STORE:${ro.store_id}`,
-        repairOrderId: ro.repair_order_id,
-        actorUserId: user.userId,
-      },
-      tx,
-    );
-  }
-
   if (event === 'CLOSE_REPAIR') {
     const disposition = String(payload.disposition ?? 'RETURNED_TO_CUSTOMER');
     const req = tx.request();
     req.input('id', sql.BigInt, ro.repair_order_id);
     req.input('disp', sql.VarChar(30), disposition);
     await req.query('UPDATE rms.Repair_Order SET disposition = @disp WHERE repair_order_id = @id');
+    // customer collects at HO (revised flow); unit leaves HQ
     await repo.insertLedger(
       {
         imei: ro.current_imei,
         movementType: 'CUSTOMER_OUT',
-        fromLocation: `STORE:${ro.store_id}`,
+        fromLocation: 'HQ:MAIN',
         toLocation: disposition === 'RETAINED_FAULTY' ? 'POOL:FAULTY' : 'CUSTOMER',
         repairOrderId: ro.repair_order_id,
         actorUserId: user.userId,

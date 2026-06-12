@@ -20,6 +20,15 @@ repairRouter.get('/lookup/device/:imei', async (req, res) => {
   res.json({ pos, clm });
 });
 
+/** External service-centre partners (for the HO referral decision). */
+repairRouter.get('/service-centers', async (_req, res) => {
+  const pool = await getPool();
+  const r = await pool.request().query(
+    'SELECT repair_center_id, code, name FROM rms.Repair_Center WHERE active = 1 ORDER BY name',
+  );
+  res.json({ items: r.recordset });
+});
+
 repairRouter.post('/repair-orders', requireRole('STORE_AGENT', 'CX_AGENT'), async (req, res) => {
   const input = CreateRepairOrderSchema.parse(req.body);
   const result = await service.createRepairOrder(input, req.user!);

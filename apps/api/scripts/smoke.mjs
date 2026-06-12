@@ -1,4 +1,4 @@
-/* E2E smoke: full warranty lifecycle via API — Build plan Phase 2 acceptance. */
+/* E2E smoke: warranty lifecycle (flow A, revised HO flow) — shop → HO diagnostic → in-house repair → pickup. */
 const BASE = 'http://localhost:4100';
 const ok = (cond, msg) => {
   if (!cond) { console.error('FAIL:', msg); process.exit(1); }
@@ -36,10 +36,10 @@ const call = (token, path, opts = {}) =>
   });
 
 const store = await login('store.agent');
-const tech = await login('repair.staff');
+const ho = await login('ho.team');
 const auditor = await login('auditor');
 
-// 1. capture
+// 1. capture at shop
 const imei = luhnImei(`9911${String(Date.now()).slice(-10)}`);
 const createBody = {
   imei, workflowType: 'WARRANTY', faultCategory: 'SCREEN',
@@ -51,7 +51,7 @@ const createBody = {
 };
 const idem = crypto.randomUUID();
 let r = await call(store, '/api/v1/repair-orders', { method: 'POST', body: createBody, idem });
-ok(r.status === 201, 'capture RO');
+ok(r.status === 201, 'capture RO at shop');
 const { repairOrderId, roNumber } = await r.json();
 console.log('  RO:', roNumber);
 
@@ -61,27 +61,29 @@ const replay = await r.json();
 ok(r.headers.get('idempotency-replayed') === 'true' && replay.roNumber === roNumber, 'idempotent replay returns same RO');
 
 // 3. wrong role rejected
-r = await call(store, `/api/v1/repair-orders/${repairOrderId}/transitions`, { method: 'POST', body: { event: 'ACCEPT_DEVICE' } });
-ok(r.status === 403, 'store agent cannot ACCEPT_DEVICE (role guard)');
+r = await call(auditor, `/api/v1/repair-orders/${repairOrderId}/transitions`, { method: 'POST', body: { event: 'DISPATCH_TO_HO' } });
+ok(r.status === 403, 'auditor cannot dispatch (role guard)');
 
 // 4. illegal transition rejected
-r = await call(tech, `/api/v1/repair-orders/${repairOrderId}/transitions`, { method: 'POST', body: { event: 'MARK_REPAIRED' } });
+r = await call(ho, `/api/v1/repair-orders/${repairOrderId}/transitions`, { method: 'POST', body: { event: 'MARK_REPAIRED' } });
 ok(r.status === 409, 'illegal transition rejected');
 
-// 5. drive full lifecycle
+// 5. drive the revised lifecycle: shop → HO → diagnosis → in-house repair → QC → pickup → close
 const steps = [
-  [tech, 'ACCEPT_DEVICE', {}],
-  [tech, 'START_REPAIR', {}],
-  [tech, 'START_TESTING', {}],
-  [tech, 'MARK_REPAIRED', { diagnosis: 'LCD fractured', actions: 'Replaced screen assembly' }],
-  [store, 'READY_FOR_PICKUP', {}],
+  [store, 'DISPATCH_TO_HO', {}],
+  [ho, 'RECEIVE_AT_HO', {}],
+  [ho, 'START_DIAGNOSIS', {}],
+  [ho, 'REPAIR_IN_HOUSE', { diagnosis: 'Loose display connector — minor fix at Emtel' }],
+  [ho, 'START_TESTING', {}],
+  [ho, 'MARK_REPAIRED', { diagnosis: 'Connector reseated', actions: 'Reseated display flex, QC passed' }],
+  [ho, 'READY_FOR_PICKUP', {}],
   [store, 'CLOSE_REPAIR', { disposition: 'RETURNED_TO_CUSTOMER' }],
 ];
 for (const [token, event, payload] of steps) {
   r = await call(token, `/api/v1/repair-orders/${repairOrderId}/transitions`, {
     method: 'POST', body: { event, payload }, idem: crypto.randomUUID(),
   });
-  ok(r.ok, `transition ${event} (${r.status})`);
+  ok(r.ok, `transition ${event} (${r.status}${r.ok ? '' : ': ' + (await r.text()).slice(0, 120)})`);
 }
 
 // 6. auditor: can read, cannot mutate
@@ -95,8 +97,9 @@ await new Promise((res) => setTimeout(res, 5000));
 r = await call(store, `/api/v1/repair-orders/${repairOrderId}`);
 const detail = await r.json();
 ok(detail.status === 'REPAIR_CLOSED', 'RO closed');
-ok(detail.history.length >= 7, `history rows written (${detail.history.length})`);
-ok(detail.ledger.length >= 4, `ledger postings written (${detail.ledger.length})`);
+ok(detail.history.length >= 9, `history rows written (${detail.history.length})`);
+ok(detail.ledger.some((l) => l.movement_type === 'DISPATCH_TO_HQ'), 'shop→HQ ledger posting present');
+ok(detail.ledger.some((l) => l.movement_type === 'CUSTOMER_OUT' && l.from_location === 'HQ:MAIN'), 'customer collected at HO');
 ok(detail.notifications.length >= 1, `notifications logged (${detail.notifications.length})`);
 
 // 8. search

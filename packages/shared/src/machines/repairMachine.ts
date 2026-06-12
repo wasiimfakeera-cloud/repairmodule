@@ -1,9 +1,19 @@
 /**
- * Repair lifecycle state machine — PRD §3 / §5, CLAUDE.md rule 2/3.
+ * Repair lifecycle state machine — revised flow (2026-06-11).
+ *
+ * Emtel is NOT a repair centre: the shop captures the request and dispatches the
+ * phone to Head Office; the HO team does the first diagnostic. Minor faults are
+ * repaired in-house; otherwise the phone is referred to one of many external
+ * service centres (partners with no system access — the HO team records their
+ * updates) and followed up until the unit returns. Repaired units pass HO QC,
+ * then the customer collects at HO. Not-repaired units close as-is or branch to
+ * exchange / refund per policy.
  *
  * The TRANSITIONS table below is the single declarative source of truth:
  * the XState v5 machine, the API's allowed-events endpoint, RBAC guards,
  * notification triggers and emitted domain events are all derived from it.
+ * Note: the REPAIR_CENTER_STAFF role code is the HO repair/diagnostic team
+ * (code kept for DB compatibility; see ASSUMPTIONS.md).
  */
 import { createMachine } from 'xstate';
 import { z } from 'zod';
@@ -21,7 +31,7 @@ export interface RoGuardContext {
 export type GuardName = 'requiresOow' | 'requiresObf' | 'closureGuards';
 
 export interface TransitionDef {
-  /** Machine event name, e.g. ACCEPT_DEVICE. */
+  /** Machine event name, e.g. DISPATCH_TO_HO. */
   event: string;
   from: RoStatus[];
   to: RoStatus;
@@ -42,30 +52,89 @@ export interface TransitionDef {
 const reason = z.object({ reason: z.string().min(3).max(600) });
 
 export const TRANSITIONS: TransitionDef[] = [
+  // ── Shop → Head Office intake ──────────────────────────────
   {
-    event: 'ACCEPT_DEVICE',
+    event: 'DISPATCH_TO_HO',
     from: ['REPAIR_CAPTURED'],
-    to: 'REPAIR_ACCEPTED',
-    roles: ['REPAIR_CENTER_STAFF', 'WAREHOUSE_MANAGER'],
+    to: 'DISPATCHED_TO_HO',
+    roles: ['STORE_AGENT'],
     emits: ['StatusChanged'],
-    label: 'Accept device at repair center',
+    label: 'Dispatch phone to head office',
   },
   {
-    event: 'START_REPAIR',
-    from: ['REPAIR_ACCEPTED', 'QUOTE_APPROVED'],
-    to: 'UNDER_REPAIR',
+    event: 'RECEIVE_AT_HO',
+    from: ['DISPATCHED_TO_HO'],
+    to: 'HO_RECEIVED',
+    roles: ['REPAIR_CENTER_STAFF', 'WAREHOUSE_MANAGER'],
+    emits: ['StatusChanged'],
+    label: 'Receive phone at head office',
+  },
+  {
+    event: 'START_DIAGNOSIS',
+    from: ['HO_RECEIVED', 'REPAIR_ACCEPTED'], // REPAIR_ACCEPTED = legacy intake bridge
+    to: 'UNDER_DIAGNOSIS',
     roles: ['REPAIR_CENTER_STAFF'],
     notify: 'NOTE_02',
     emits: ['StatusChanged'],
-    label: 'Start repair',
+    label: 'Start first diagnostic',
   },
+  // ── HO decision: in-house vs refer out ─────────────────────
+  {
+    event: 'REPAIR_IN_HOUSE',
+    from: ['UNDER_DIAGNOSIS', 'QUOTE_APPROVED'],
+    to: 'UNDER_REPAIR',
+    roles: ['REPAIR_CENTER_STAFF'],
+    payload: z.object({ diagnosis: z.string().min(3).max(1000) }),
+    emits: ['StatusChanged'],
+    label: 'Repair in-house at Emtel (minor fault)',
+  },
+  {
+    event: 'REFER_TO_SERVICE_CENTER',
+    from: ['UNDER_DIAGNOSIS', 'QUOTE_APPROVED'],
+    to: 'REFERRED_TO_SC',
+    roles: ['REPAIR_CENTER_STAFF'],
+    payload: z.object({
+      serviceCenterId: z.coerce.number().int().positive(),
+      reason: z.string().min(3).max(600),
+    }),
+    emits: ['StatusChanged', 'ReferredToServiceCenter'],
+    label: 'Refer to external service centre',
+  },
+  {
+    event: 'SEND_TO_SERVICE_CENTER',
+    from: ['REFERRED_TO_SC'],
+    to: 'AT_SERVICE_CENTER',
+    roles: ['REPAIR_CENTER_STAFF', 'WAREHOUSE_MANAGER'],
+    emits: ['StatusChanged'],
+    label: 'Dispatch unit to service centre',
+  },
+  // ── Service-centre outcome (recorded by HO team) ───────────
+  {
+    event: 'RECEIVE_REPAIRED_FROM_SC',
+    from: ['AT_SERVICE_CENTER'],
+    to: 'UNDER_TESTING',
+    roles: ['REPAIR_CENTER_STAFF', 'WAREHOUSE_MANAGER'],
+    payload: z.object({ scReport: z.string().max(1000).optional() }),
+    emits: ['StatusChanged'],
+    label: 'Receive repaired unit — HO QC check',
+  },
+  {
+    event: 'RECEIVE_UNREPAIRED_FROM_SC',
+    from: ['AT_SERVICE_CENTER'],
+    to: 'NOT_REPAIRED',
+    roles: ['REPAIR_CENTER_STAFF', 'WAREHOUSE_MANAGER'],
+    payload: reason,
+    emits: ['StatusChanged'],
+    label: 'Receive unrepaired unit from service centre',
+  },
+  // ── In-house path + QC ─────────────────────────────────────
   {
     event: 'START_TESTING',
     from: ['UNDER_REPAIR'],
     to: 'UNDER_TESTING',
     roles: ['REPAIR_CENTER_STAFF'],
     emits: ['StatusChanged'],
-    label: 'Move to testing',
+    label: 'Move to QC testing',
   },
   {
     event: 'MARK_REPAIRED',
@@ -74,7 +143,7 @@ export const TRANSITIONS: TransitionDef[] = [
     roles: ['REPAIR_CENTER_STAFF'],
     payload: z.object({ diagnosis: z.string().min(3).max(1000), actions: z.string().min(3).max(1000) }),
     emits: ['StatusChanged'],
-    label: 'Mark repaired',
+    label: 'QC passed — mark repaired',
   },
   {
     event: 'MARK_NOT_REPAIRED',
@@ -85,20 +154,21 @@ export const TRANSITIONS: TransitionDef[] = [
     emits: ['StatusChanged'],
     label: 'Mark not repaired',
   },
+  // ── Pickup & closure (customer collects at HO) ─────────────
   {
     event: 'READY_FOR_PICKUP',
     from: ['REPAIRED', 'NOT_REPAIRED', 'EXCHANGE_COMPLETED', 'CREDIT_NOTE_ISSUED'],
     to: 'AWAITING_CUSTOMER_PICKUP',
-    roles: ['STORE_AGENT', 'WAREHOUSE_MANAGER', 'REPAIR_CENTER_STAFF'],
+    roles: ['STORE_AGENT', 'CX_AGENT', 'REPAIR_CENTER_STAFF', 'WAREHOUSE_MANAGER'],
     notify: 'NOTE_04',
     emits: ['StatusChanged', 'ReadyForPickup'],
-    label: 'Device at store — notify customer',
+    label: 'Unit at HO — notify customer to collect',
   },
   {
     event: 'CLOSE_REPAIR',
     from: ['AWAITING_CUSTOMER_PICKUP', 'REPAIRED', 'NOT_REPAIRED'],
     to: 'REPAIR_CLOSED',
-    roles: ['STORE_AGENT'],
+    roles: ['STORE_AGENT', 'REPAIR_CENTER_STAFF'],
     guards: ['closureGuards'],
     payload: z.object({
       disposition: z.enum(['RETURNED_TO_CUSTOMER', 'RETAINED_FAULTY']),
@@ -107,15 +177,15 @@ export const TRANSITIONS: TransitionDef[] = [
     emits: ['StatusChanged', 'RepairClosed'],
     label: 'Close repair order',
   },
-  // ── OOW quote branch (flow D) ──────────────────────────────
+  // ── OOW quote branch (flow D) — quote built during HO diagnosis ──
   {
     event: 'REQUEST_QUOTE',
-    from: ['REPAIR_ACCEPTED'],
+    from: ['UNDER_DIAGNOSIS'],
     to: 'AWAITING_QUOTE',
     roles: ['REPAIR_CENTER_STAFF'],
     guards: ['requiresOow'],
     emits: ['StatusChanged'],
-    label: 'Begin diagnosis for quote (OOW)',
+    label: 'Prepare repair quote (OOW)',
   },
   {
     event: 'SEND_QUOTE',
@@ -166,10 +236,10 @@ export const TRANSITIONS: TransitionDef[] = [
     emits: ['StatusChanged'],
     label: 'Route device back (customer declined)',
   },
-  // ── Exchange branch (flow B) ───────────────────────────────
+  // ── Exchange branch (flow B) — usually recommended by the service centre ──
   {
     event: 'PROPOSE_EXCHANGE',
-    from: ['UNDER_REPAIR', 'UNDER_TESTING'],
+    from: ['UNDER_DIAGNOSIS', 'UNDER_REPAIR', 'UNDER_TESTING', 'AT_SERVICE_CENTER', 'NOT_REPAIRED'],
     to: 'EXCHANGE_PROPOSED',
     roles: ['REPAIR_CENTER_STAFF'],
     payload: z.object({ justification: z.string().min(3).max(600), supplierRef: z.string().max(60).optional() }),
@@ -198,10 +268,10 @@ export const TRANSITIONS: TransitionDef[] = [
     emits: ['StatusChanged', 'ExchangeCompleted', 'StockMovementPosted'],
     label: 'Execute IMEI exchange',
   },
-  // ── OBF replacement (flow E) — mirrors exchange execution ──
+  // ── OBF replacement (flow E) — handled at shop level, no HO trip ──
   {
     event: 'COMPLETE_OBF_REPLACEMENT',
-    from: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED'],
+    from: ['REPAIR_CAPTURED'],
     to: 'EXCHANGE_COMPLETED',
     roles: ['WAREHOUSE_MANAGER', 'STORE_AGENT'],
     guards: ['requiresObf'],
@@ -216,7 +286,7 @@ export const TRANSITIONS: TransitionDef[] = [
   // ── Refund / credit note branch (flow C) ───────────────────
   {
     event: 'INITIATE_REFUND',
-    from: ['NOT_REPAIRED', 'UNDER_TESTING', 'EXCHANGE_PROPOSED'],
+    from: ['NOT_REPAIRED', 'UNDER_TESTING', 'EXCHANGE_PROPOSED', 'AT_SERVICE_CENTER'],
     to: 'REFUND_INITIATED',
     roles: ['CX_AGENT', 'STORE_AGENT'],
     payload: z.object({ reason: z.string().min(3).max(600), amountCents: z.number().int().positive() }),

@@ -29,9 +29,11 @@ async function run(): Promise<void> {
       ('APPL', N'Apple Authorised Dist.',   'repairs@apple-dist.example'),
       ('XIAO', N'Xiaomi Indian Ocean',      'support@xiaomi-io.example'),
       ('NOKI', N'HMD Global (Nokia)',       'care@hmd.example');
+    -- External service-centre partners (Emtel is NOT a repair centre; HO refers units out)
     INSERT INTO rms.Repair_Center (code, name, location_tag, supplier_id) VALUES
-      ('RC1', N'Emtel Repair Center Ebène',  'CENTER:1', 1),
-      ('RC2', N'FixIt Partners Port Louis',  'CENTER:2', 2);
+      ('SC1', N'FoneCare Service Centre Port Louis', 'CENTER:1', 1),
+      ('SC2', N'TechFix Service Centre Ebène',       'CENTER:2', 2),
+      ('SC3', N'iCare Service Centre Curepipe',      'CENTER:3', 3);
     INSERT INTO rms.Sla_Policy (workflow_type, supplier_id, target_business_days, amber_pct) VALUES
       ('WARRANTY', NULL, 10, 70), ('OOW', NULL, 3, 70), ('OBF', NULL, 2, 70);
     INSERT INTO rms.Holiday_Calendar (holiday_date, name) VALUES
@@ -47,7 +49,7 @@ async function run(): Promise<void> {
     ['store.agent', 'Priya Beeharry', 'STORE_AGENT', 1, null],
     ['cx.agent', 'Jean-Luc Ramsamy', 'CX_AGENT', null, null],
     ['warehouse.mgr', 'Ashok Gopaul', 'WAREHOUSE_MANAGER', null, null],
-    ['repair.staff', 'Marie Latour', 'REPAIR_CENTER_STAFF', null, 1],
+    ['ho.team', 'Marie Latour (HO Repair Team)', 'REPAIR_CENTER_STAFF', null, null],
     ['admin', 'Sandrine Wong', 'ADMIN', null, null],
     ['auditor', 'Vikram Auditor', 'AUDITOR', null, null],
   ];
@@ -156,51 +158,56 @@ async function run(): Promise<void> {
   type SeedRo = { status: string; wf: string; daysAgo: number; sla: string };
   const seedRos: SeedRo[] = [
     // SLA-red cluster (aged, still open)
-    { status: 'UNDER_REPAIR', wf: 'WARRANTY', daysAgo: 21, sla: 'RED' },
-    { status: 'UNDER_REPAIR', wf: 'WARRANTY', daysAgo: 18, sla: 'RED' },
-    { status: 'REPAIR_ACCEPTED', wf: 'WARRANTY', daysAgo: 16, sla: 'RED' },
+    { status: 'AT_SERVICE_CENTER', wf: 'WARRANTY', daysAgo: 21, sla: 'RED' },
+    { status: 'AT_SERVICE_CENTER', wf: 'WARRANTY', daysAgo: 18, sla: 'RED' },
+    { status: 'UNDER_DIAGNOSIS', wf: 'WARRANTY', daysAgo: 16, sla: 'RED' },
     { status: 'QUOTE_SENT', wf: 'OOW', daysAgo: 15, sla: 'RED' },
     // amber
     { status: 'UNDER_TESTING', wf: 'WARRANTY', daysAgo: 8, sla: 'AMBER' },
-    { status: 'UNDER_REPAIR', wf: 'WARRANTY', daysAgo: 7, sla: 'AMBER' },
+    { status: 'AT_SERVICE_CENTER', wf: 'WARRANTY', daysAgo: 7, sla: 'AMBER' },
     { status: 'AWAITING_QUOTE', wf: 'OOW', daysAgo: 2, sla: 'AMBER' },
-    // green spread across all statuses
+    // green spread across the revised lifecycle
     { status: 'REPAIR_CAPTURED', wf: 'WARRANTY', daysAgo: 0, sla: 'GREEN' },
-    { status: 'REPAIR_CAPTURED', wf: 'WARRANTY', daysAgo: 1, sla: 'GREEN' },
-    { status: 'REPAIR_ACCEPTED', wf: 'WARRANTY', daysAgo: 2, sla: 'GREEN' },
+    { status: 'DISPATCHED_TO_HO', wf: 'WARRANTY', daysAgo: 1, sla: 'GREEN' },
+    { status: 'HO_RECEIVED', wf: 'WARRANTY', daysAgo: 2, sla: 'GREEN' },
+    { status: 'UNDER_DIAGNOSIS', wf: 'WARRANTY', daysAgo: 2, sla: 'GREEN' },
     { status: 'UNDER_REPAIR', wf: 'WARRANTY', daysAgo: 3, sla: 'GREEN' },
+    { status: 'REFERRED_TO_SC', wf: 'WARRANTY', daysAgo: 3, sla: 'GREEN' },
+    { status: 'AT_SERVICE_CENTER', wf: 'WARRANTY', daysAgo: 4, sla: 'GREEN' },
     { status: 'UNDER_TESTING', wf: 'WARRANTY', daysAgo: 4, sla: 'GREEN' },
     { status: 'REPAIRED', wf: 'WARRANTY', daysAgo: 5, sla: 'GREEN' },
     { status: 'NOT_REPAIRED', wf: 'WARRANTY', daysAgo: 6, sla: 'GREEN' },
     { status: 'AWAITING_CUSTOMER_PICKUP', wf: 'WARRANTY', daysAgo: 6, sla: 'GREEN' },
     { status: 'REPAIR_CLOSED', wf: 'WARRANTY', daysAgo: 12, sla: 'GREEN' },
-    { status: 'REPAIR_CLOSED', wf: 'WARRANTY', daysAgo: 14, sla: 'GREEN' },
     { status: 'AWAITING_QUOTE', wf: 'OOW', daysAgo: 1, sla: 'GREEN' },
-    { status: 'QUOTE_SENT', wf: 'OOW', daysAgo: 2, sla: 'GREEN' },
     { status: 'QUOTE_APPROVED', wf: 'OOW', daysAgo: 3, sla: 'GREEN' },
     { status: 'EXCHANGE_PROPOSED', wf: 'WARRANTY', daysAgo: 4, sla: 'GREEN' },
-    { status: 'EXCHANGE_APPROVED', wf: 'WARRANTY', daysAgo: 5, sla: 'GREEN' },
     { status: 'REFUND_INITIATED', wf: 'WARRANTY', daysAgo: 3, sla: 'GREEN' },
     { status: 'REPAIR_CAPTURED', wf: 'OBF', daysAgo: 0, sla: 'GREEN' },
     { status: 'REPAIR_CAPTURED', wf: 'OBF', daysAgo: 1, sla: 'AMBER' },
   ];
 
-  // Canonical path to walk for history rows up to each status
+  // Canonical path to walk for history rows up to each status (revised HO flow)
+  const INTAKE = ['REPAIR_CAPTURED', 'DISPATCHED_TO_HO', 'HO_RECEIVED', 'UNDER_DIAGNOSIS'];
   const PATHS: Record<string, string[]> = {
     REPAIR_CAPTURED: ['REPAIR_CAPTURED'],
-    REPAIR_ACCEPTED: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED'],
-    UNDER_REPAIR: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED', 'UNDER_REPAIR'],
-    UNDER_TESTING: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED', 'UNDER_REPAIR', 'UNDER_TESTING'],
-    REPAIRED: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED', 'UNDER_REPAIR', 'UNDER_TESTING', 'REPAIRED'],
-    NOT_REPAIRED: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED', 'UNDER_REPAIR', 'UNDER_TESTING', 'NOT_REPAIRED'],
-    AWAITING_CUSTOMER_PICKUP: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED', 'UNDER_REPAIR', 'UNDER_TESTING', 'REPAIRED', 'AWAITING_CUSTOMER_PICKUP'],
-    REPAIR_CLOSED: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED', 'UNDER_REPAIR', 'UNDER_TESTING', 'REPAIRED', 'AWAITING_CUSTOMER_PICKUP', 'REPAIR_CLOSED'],
-    AWAITING_QUOTE: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED', 'AWAITING_QUOTE'],
-    QUOTE_SENT: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED', 'AWAITING_QUOTE', 'QUOTE_SENT'],
-    QUOTE_APPROVED: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED', 'AWAITING_QUOTE', 'QUOTE_SENT', 'QUOTE_APPROVED'],
-    EXCHANGE_PROPOSED: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED', 'UNDER_REPAIR', 'EXCHANGE_PROPOSED'],
-    EXCHANGE_APPROVED: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED', 'UNDER_REPAIR', 'EXCHANGE_PROPOSED', 'EXCHANGE_APPROVED'],
-    REFUND_INITIATED: ['REPAIR_CAPTURED', 'REPAIR_ACCEPTED', 'UNDER_REPAIR', 'UNDER_TESTING', 'NOT_REPAIRED', 'REFUND_INITIATED'],
+    DISPATCHED_TO_HO: ['REPAIR_CAPTURED', 'DISPATCHED_TO_HO'],
+    HO_RECEIVED: ['REPAIR_CAPTURED', 'DISPATCHED_TO_HO', 'HO_RECEIVED'],
+    UNDER_DIAGNOSIS: INTAKE,
+    UNDER_REPAIR: [...INTAKE, 'UNDER_REPAIR'],
+    REFERRED_TO_SC: [...INTAKE, 'REFERRED_TO_SC'],
+    AT_SERVICE_CENTER: [...INTAKE, 'REFERRED_TO_SC', 'AT_SERVICE_CENTER'],
+    UNDER_TESTING: [...INTAKE, 'UNDER_REPAIR', 'UNDER_TESTING'],
+    REPAIRED: [...INTAKE, 'UNDER_REPAIR', 'UNDER_TESTING', 'REPAIRED'],
+    NOT_REPAIRED: [...INTAKE, 'REFERRED_TO_SC', 'AT_SERVICE_CENTER', 'NOT_REPAIRED'],
+    AWAITING_CUSTOMER_PICKUP: [...INTAKE, 'UNDER_REPAIR', 'UNDER_TESTING', 'REPAIRED', 'AWAITING_CUSTOMER_PICKUP'],
+    REPAIR_CLOSED: [...INTAKE, 'UNDER_REPAIR', 'UNDER_TESTING', 'REPAIRED', 'AWAITING_CUSTOMER_PICKUP', 'REPAIR_CLOSED'],
+    AWAITING_QUOTE: [...INTAKE, 'AWAITING_QUOTE'],
+    QUOTE_SENT: [...INTAKE, 'AWAITING_QUOTE', 'QUOTE_SENT'],
+    QUOTE_APPROVED: [...INTAKE, 'AWAITING_QUOTE', 'QUOTE_SENT', 'QUOTE_APPROVED'],
+    EXCHANGE_PROPOSED: [...INTAKE, 'REFERRED_TO_SC', 'AT_SERVICE_CENTER', 'EXCHANGE_PROPOSED'],
+    EXCHANGE_APPROVED: [...INTAKE, 'REFERRED_TO_SC', 'AT_SERVICE_CENTER', 'EXCHANGE_PROPOSED', 'EXCHANGE_APPROVED'],
+    REFUND_INITIATED: [...INTAKE, 'REFERRED_TO_SC', 'AT_SERVICE_CENTER', 'NOT_REPAIRED', 'REFUND_INITIATED'],
   };
 
   const faultCats = ['SCREEN', 'BATTERY', 'CHARGING', 'NO_POWER', 'SOFTWARE'];
@@ -273,7 +280,7 @@ async function run(): Promise<void> {
       UPDATE rms.Repair_Order SET loan_active = 1 WHERE repair_order_id = @ro;`);
   }
 
-  console.log('seed: complete — users store.agent/cx.agent/warehouse.mgr/repair.staff/admin/auditor, password Emtel@2026');
+  console.log('seed: complete — users store.agent/cx.agent/warehouse.mgr/ho.team/admin/auditor, password Emtel@2026');
 }
 
 run()

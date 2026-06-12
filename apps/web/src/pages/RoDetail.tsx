@@ -58,6 +58,23 @@ function payloadFor(event: string): Record<string, unknown> | null {
       const reason = prompt('Reason (BER / no fault found / parts unavailable…):');
       return reason ? { reason } : null;
     }
+    case 'REPAIR_IN_HOUSE': {
+      const diagnosis = prompt('Diagnostic finding (minor fault repairable at Emtel):');
+      return diagnosis ? { diagnosis } : null;
+    }
+    case 'REFER_TO_SERVICE_CENTER': {
+      const serviceCenterId = prompt('Service centre ID (see Admin → service centres; e.g. 1 or 2):');
+      const reason = prompt('Referral reason:');
+      return serviceCenterId && reason ? { serviceCenterId: Number(serviceCenterId), reason } : null;
+    }
+    case 'RECEIVE_REPAIRED_FROM_SC': {
+      const scReport = prompt('Service centre report (optional):');
+      return { scReport: scReport || undefined };
+    }
+    case 'RECEIVE_UNREPAIRED_FROM_SC': {
+      const reason = prompt('Service centre reason (BER / parts unavailable…):');
+      return reason ? { reason } : null;
+    }
     case 'PROPOSE_EXCHANGE': {
       const justification = prompt('Exchange justification:');
       return justification ? { justification } : null;

@@ -55,7 +55,7 @@ export function Login() {
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
         <div className="text-xs" style={{ color: 'var(--ink-400)' }}>
-          UAT demo: store.agent / cx.agent / repair.staff / warehouse.mgr / admin / auditor — password Emtel@2026
+          UAT demo: store.agent / cx.agent / ho.team / warehouse.mgr / admin / auditor — password Emtel@2026
         </div>
       </form>
     </div>

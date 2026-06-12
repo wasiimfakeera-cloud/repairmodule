@@ -5,9 +5,12 @@
 import { RO_STATUS_LABELS } from '@rms/shared';
 import type { RoStatus, SlaState, WorkflowType } from '@rms/shared';
 
+/** Revised journey: shop → HO → diagnosis → repair (in-house or via service centre) → QC → pickup. */
 const CORE_PATH: RoStatus[] = [
   'REPAIR_CAPTURED',
-  'REPAIR_ACCEPTED',
+  'DISPATCHED_TO_HO',
+  'HO_RECEIVED',
+  'UNDER_DIAGNOSIS',
   'UNDER_REPAIR',
   'UNDER_TESTING',
   'REPAIRED',
@@ -17,16 +20,19 @@ const CORE_PATH: RoStatus[] = [
 
 /** Branch (spur) statuses drop below the main track between anchor nodes. */
 const SPUR_ANCHOR: Partial<Record<RoStatus, number>> = {
-  AWAITING_QUOTE: 1,
-  QUOTE_SENT: 1,
-  QUOTE_APPROVED: 1,
-  QUOTE_REJECTED: 1,
-  EXCHANGE_PROPOSED: 2,
-  EXCHANGE_APPROVED: 2,
-  EXCHANGE_COMPLETED: 2,
-  REFUND_INITIATED: 3,
-  CREDIT_NOTE_ISSUED: 3,
-  NOT_REPAIRED: 3,
+  REFERRED_TO_SC: 4, // service-centre detour parallels in-house repair
+  AT_SERVICE_CENTER: 4,
+  AWAITING_QUOTE: 3,
+  QUOTE_SENT: 3,
+  QUOTE_APPROVED: 3,
+  QUOTE_REJECTED: 3,
+  EXCHANGE_PROPOSED: 5,
+  EXCHANGE_APPROVED: 5,
+  EXCHANGE_COMPLETED: 5,
+  REFUND_INITIATED: 5,
+  CREDIT_NOTE_ISSUED: 5,
+  NOT_REPAIRED: 5,
+  REPAIR_ACCEPTED: 2, // legacy rows
 };
 
 const WF_VAR: Record<WorkflowType, string> = {
