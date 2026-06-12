@@ -14,8 +14,6 @@ interface PosDevice {
   posInvoiceNo?: string | null; saleDate: string | null; warrantyEnd: string | null;
   inWarranty: boolean; warrantyDaysRemaining: number;
 }
-interface PosLookup { pos: PosDevice | null }
-interface TxnLookup { found: boolean; device: PosDevice | null; message: string | null }
 
 // ── Real Oracle POS (handset) ──
 interface PosSalesRow {
@@ -57,7 +55,6 @@ export function CreateRepair() {
   const [lookupMode, setLookupMode] = useState<LookupMode>('IMEI');
   const [imei, setImei] = useState('');
   const [salesTxnNo, setSalesTxnNo] = useState('');
-  const [txnDevice, setTxnDevice] = useState<PosDevice | null>(null);
   const [txnMsg, setTxnMsg] = useState('');
   const [manualBrand, setManualBrand] = useState('');
   const [manualModel, setManualModel] = useState('');
@@ -88,42 +85,32 @@ export function CreateRepair() {
 
   const imeiValid = isValidImei(imei);
   const isHandset = deviceType === 'HANDSET';
+  const stockPath = isHandset ? 'handset' : 'router';
+  const idParam = isHandset ? 'imei' : 'serial';
 
-  // Handset IMEI → real Oracle POS verification; Fixed Wireless → mock POS
-  const handsetQ = useQuery({
-    queryKey: ['pos-handset', imei],
-    queryFn: () => api<PosHandset>(`/api/v1/pos/handset?imei=${imei}`),
-    enabled: isHandset && imeiValid && lookupMode === 'IMEI',
-  });
-  const posQ = useQuery({
-    queryKey: ['pos-lookup', imei],
-    queryFn: () => api<PosLookup>(`/api/v1/lookup/device/${imei}`),
-    enabled: !isHandset && imeiValid && lookupMode === 'IMEI',
+  // Real Oracle POS verification — handset (gsm_imei_master) or router (inv_router_master)
+  const stockQ = useQuery({
+    queryKey: ['pos-stock', stockPath, imei],
+    queryFn: () => api<PosHandset>(`/api/v1/pos/${stockPath}?${idParam}=${imei}`),
+    enabled: imeiValid && lookupMode === 'IMEI',
   });
 
   // Sales-transaction lookups
   const [txnLines, setTxnLines] = useState<PosTxnLines | null>(null);
   const [selectedImei, setSelectedImei] = useState('');
 
-  const handsetTxn = useMutation({
-    mutationFn: () => api<PosTxnLines>(`/api/v1/pos/handset/by-sales-txn?txn=${encodeURIComponent(salesTxnNo)}`),
+  const stockTxn = useMutation({
+    mutationFn: () => api<PosTxnLines>(`/api/v1/pos/${stockPath}/by-sales-txn?txn=${encodeURIComponent(salesTxnNo)}`),
     onSuccess: (r) => {
       setTxnLines(r);
-      setTxnMsg(r.found ? '' : (r.message ?? 'No handset sale found.'));
+      setTxnMsg(r.found ? '' : (r.message ?? 'No sale found for this transaction.'));
       if (r.found && r.lines.length === 1) { setSelectedImei(r.lines[0]!.imei); setImei(r.lines[0]!.imei); }
       else setSelectedImei('');
     },
     onError: (e) => { setTxnLines(null); setTxnMsg(e instanceof ApiProblem ? e.message : 'POS lookup failed.'); },
   });
-  const txnLookup = useMutation({
-    mutationFn: () => api<TxnLookup>(`/api/v1/lookup/sales-txn/${encodeURIComponent(salesTxnNo)}`),
-    onSuccess: (r) => {
-      if (r.found && r.device) { setTxnDevice(r.device); setImei(r.device.imei); setTxnMsg(''); }
-      else { setTxnDevice(null); setTxnMsg(r.message ?? 'No device found.'); }
-    },
-  });
-  const runTxnQuery = () => (isHandset ? handsetTxn.mutate() : txnLookup.mutate());
-  const txnPending = isHandset ? handsetTxn.isPending : txnLookup.isPending;
+  const runTxnQuery = () => stockTxn.mutate();
+  const txnPending = stockTxn.isPending;
   const selectLine = (line: PosTxnLine) => { setSelectedImei(line.imei); setImei(line.imei); };
   const selectedLine = txnLines?.lines.find((l) => l.imei === selectedImei) ?? null;
 
@@ -134,13 +121,13 @@ export function CreateRepair() {
           ? { imei, brand: manualBrand.trim(), model: manualModel.trim(), deviceType, salesTxnNo: salesTxnNo || null, posInvoiceNo: null, saleDate: null, warrantyEnd: null, inWarranty: false, warrantyDaysRemaining: 0 }
           : null)
       : lookupMode === 'IMEI'
-        ? (isHandset ? (handsetQ.data?.found ? handsetQ.data.device : null) : (posQ.data?.pos ?? null))
-        : (isHandset ? (selectedLine?.device ?? null) : txnDevice);
+        ? (stockQ.data?.found ? stockQ.data.device : null)
+        : (selectedLine?.device ?? null);
 
   /** Sales transaction number to persist with the RO. */
   const effectiveSalesTxn =
     salesTxnNo ||
-    (isHandset && lookupMode === 'IMEI' ? handsetQ.data?.sales?.[0]?.TRANS_NUM : undefined) ||
+    (lookupMode === 'IMEI' ? stockQ.data?.sales?.[0]?.TRANS_NUM : undefined) ||
     resolvedDevice?.salesTxnNo ||
     undefined;
 
@@ -154,7 +141,7 @@ export function CreateRepair() {
   const switchMode = (m: LookupMode) => {
     setLookupMode(m);
     setError('');
-    if (m !== 'SALES_TXN') { setTxnDevice(null); setTxnMsg(''); setTxnLines(null); setSelectedImei(''); }
+    if (m !== 'SALES_TXN') { setTxnMsg(''); setTxnLines(null); setSelectedImei(''); }
     if (m !== 'IMEI' && m !== 'MANUAL') setImei('');
   };
 
@@ -264,25 +251,6 @@ export function CreateRepair() {
     fontWeight: active ? 600 : 400,
   });
 
-  const deviceCard = (d: PosDevice) => (
-    <div className="rounded-lg p-4 flex flex-col gap-1" style={{ background: 'var(--surface-2)' }}>
-      <div className="font-semibold">{d.brand} {d.model}</div>
-      <div className="text-sm" style={{ color: 'var(--ink-600)' }}>
-        IMEI <MonoId value={d.imei} /> · Invoice <MonoId value={d.posInvoiceNo ?? '—'} /> · sold {d.saleDate ?? '—'}
-      </div>
-      <div
-        className="mt-1 px-3 py-2 rounded-lg text-sm font-semibold"
-        style={{
-          background: d.inWarranty ? 'var(--surface-1)' : 'var(--sla-red-bg)',
-          color: d.inWarranty ? 'var(--sla-good)' : 'var(--emtel-red-text)',
-          border: `1px solid ${d.inWarranty ? 'var(--sla-good)' : 'var(--sla-red)'}`,
-        }}
-      >
-        {d.inWarranty ? `In warranty — ${d.warrantyDaysRemaining} days remaining` : 'Out of warranty'}
-      </div>
-    </div>
-  );
-
   return (
     <div className="max-w-3xl flex flex-col gap-4 pb-24">
       <div>
@@ -327,32 +295,21 @@ export function CreateRepair() {
           </div>
         </div>
 
-        {/* IMEI mode */}
+        {/* IMEI / serial mode */}
         {lookupMode === 'IMEI' && (
           <>
             <label className="text-sm font-medium">
-              IMEI (15 digits)
-              <input className="mono text-lg tracking-wider" value={imei} autoFocus maxLength={15} onChange={(e) => setImei(e.target.value.replace(/\D/g, ''))} placeholder="354209…" />
+              {isHandset ? 'IMEI (15 digits)' : 'Serial / IMEI (15 digits)'}
+              <input className="mono text-lg tracking-wider" value={imei} autoFocus maxLength={15} onChange={(e) => setImei(e.target.value.replace(/\D/g, ''))} placeholder={isHandset ? '354209…' : '863442…'} />
             </label>
-            {imei.length === 15 && !imeiValid && <div className="text-sm" style={{ color: 'var(--emtel-red-text)' }}>IMEI failed Luhn check — re-scan or re-type.</div>}
-            {isHandset ? (
-              <>
-                {handsetQ.isFetching && <div className="skeleton h-24 w-full" />}
-                {imeiValid && !handsetQ.isFetching && handsetQ.data && (
-                  handsetQ.data.found
-                    ? <HandsetResult data={handsetQ.data} />
-                    : <NoPosMatch text="IMEI not found in Emtel POS stock." onManual={() => switchMode('MANUAL')} />
-                )}
-                {handsetQ.isError && <NoPosMatch text="POS lookup unavailable — capture the device manually." onManual={() => switchMode('MANUAL')} />}
-              </>
-            ) : (
-              <>
-                {posQ.isFetching && <div className="skeleton h-16 w-full" />}
-                {imeiValid && !posQ.isFetching && (
-                  posQ.data?.pos ? deviceCard(posQ.data.pos) : <NoPosMatch text="No device found in POS for this IMEI." onManual={() => switchMode('MANUAL')} />
-                )}
-              </>
+            {imei.length === 15 && !imeiValid && <div className="text-sm" style={{ color: 'var(--emtel-red-text)' }}>Checksum failed — re-scan or re-type.</div>}
+            {stockQ.isFetching && <div className="skeleton h-24 w-full" />}
+            {imeiValid && !stockQ.isFetching && stockQ.data && (
+              stockQ.data.found
+                ? <HandsetResult data={stockQ.data} />
+                : <NoPosMatch text={isHandset ? 'IMEI not found in Emtel POS stock.' : 'Serial not found in Emtel POS router stock.'} onManual={() => switchMode('MANUAL')} />
             )}
+            {stockQ.isError && <NoPosMatch text="POS lookup unavailable — capture the device manually." onManual={() => switchMode('MANUAL')} />}
           </>
         )}
 
@@ -362,26 +319,17 @@ export function CreateRepair() {
             <label className="text-sm font-medium">
               Sales transaction number (Main POS)
               <div className="flex gap-2">
-                <input className="mono" value={salesTxnNo} onChange={(e) => { setSalesTxnNo(e.target.value); setTxnDevice(null); setTxnMsg(''); setTxnLines(null); setSelectedImei(''); }} placeholder={isHandset ? 'e.g. 2SLS/000549960/26' : 'e.g. SO-2026-1001'} onKeyDown={(e) => { if (e.key === 'Enter' && salesTxnNo) runTxnQuery(); }} />
+                <input className="mono" value={salesTxnNo} onChange={(e) => { setSalesTxnNo(e.target.value); setTxnMsg(''); setTxnLines(null); setSelectedImei(''); }} placeholder="e.g. 2SLS/000549960/26" onKeyDown={(e) => { if (e.key === 'Enter' && salesTxnNo) runTxnQuery(); }} />
                 <button type="button" className="btn-primary inline-flex items-center gap-2" disabled={!salesTxnNo || txnPending} onClick={runTxnQuery}>
                   <Search size={15} /> {txnPending ? 'Querying…' : 'Query'}
                 </button>
               </div>
             </label>
-            {isHandset ? (
-              <>
-                {txnLines?.found && txnLines.lines.length > 1 && (
-                  <SalesLinePicker lines={txnLines.lines} selectedImei={selectedImei} onSelect={selectLine} />
-                )}
-                {selectedLine && <HandsetLineResult line={selectedLine} />}
-                {txnMsg && <NoPosMatch text={txnMsg} onManual={() => switchMode('MANUAL')} />}
-              </>
-            ) : (
-              <>
-                {txnDevice && deviceCard(txnDevice)}
-                {txnMsg && <NoPosMatch text={txnMsg} onManual={() => switchMode('MANUAL')} />}
-              </>
+            {txnLines?.found && txnLines.lines.length > 1 && (
+              <SalesLinePicker lines={txnLines.lines} selectedImei={selectedImei} onSelect={selectLine} />
             )}
+            {selectedLine && <HandsetLineResult line={selectedLine} />}
+            {txnMsg && <NoPosMatch text={txnMsg} onManual={() => switchMode('MANUAL')} />}
           </>
         )}
 

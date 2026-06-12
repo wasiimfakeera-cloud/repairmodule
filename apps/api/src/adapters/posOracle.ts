@@ -112,6 +112,27 @@ const SALES_BY_TXN_SQL = SALES_SQL.replace(
   "WHERE P.TRANSACTION_NUM_V = :txn AND PD.START_NO_V IS NOT NULL AND PD.START_NO_V <> ' ' AND I.ITEM_GROUP_CODE_V = 'HANDSETS'",
 );
 
+/** Router (Fixed Wireless) master — verify the serial in stock + get product/transaction.
+ *  ROUTER_NUM_V aliased AS IMEI so the row shape matches the handset master. */
+const ROUTER_MASTER_SQL = `SELECT /*+ FIRST_ROWS(20) */
+    SI.TRANSACTION_NUM_V AS TRANSACTION_NUM, SI.ROUTER_NUM_V AS IMEI,
+    LOC.LOCATION_CODE_V AS LOCATIONCODE, LOC.LOCATION_V AS LOCATIONNAME,
+    SI.COST_PRICE_N AS COST_PRICE, SI.STATUS_V AS STOCK_STATUS,
+    ${SUB_STATUS_CASE} AS SUBSTATUS,
+    IM.ITEM_CODE_N AS ITEM_CODE, IM.ITEM_IDENTIFIER_V AS PRODUCTCODE, IM.ITEM_DESC_V AS PRODUCTNAME,
+    IM.STATUS_V AS ITEMSTATUS, IM.ITEM_GROUP_CODE_V AS ITEMGROUPCODE, IM.ITEM_CAT_DESC_V AS ITEMCATEGORY
+  FROM inv_router_master SI
+  JOIN INV_ITEM_MASTER IM ON SI.ITEM_CODE_N = IM.ITEM_CODE_N
+  JOIN CB_RETAIL_OUTLETS LOC ON SI.LOCATION_CODE_N = LOC.LOCATION_CODE_N
+  WHERE SI.ROUTER_NUM_V = :imei
+  FETCH FIRST 20 ROWS ONLY`;
+
+/** Sales lines for a transaction alone — ROUTER lines only (serial exists in router master). */
+const SALES_BY_TXN_ROUTER_SQL = SALES_SQL.replace(
+  'WHERE P.TRANSACTION_NUM_V = :txn AND PD.START_NO_V = :imei',
+  "WHERE P.TRANSACTION_NUM_V = :txn AND PD.START_NO_V IS NOT NULL AND EXISTS (SELECT 1 FROM inv_router_master rm WHERE rm.router_num_v = PD.START_NO_V)",
+);
+
 export interface HandsetMasterRow {
   TRANSACTION_NUM: string; IMEI: string; LOCATIONCODE: string; LOCATIONNAME: string;
   COST_PRICE: number; STOCK_STATUS: string; SUBSTATUS: string; ITEM_CODE: number;
@@ -129,12 +150,20 @@ export async function lookupHandsetMaster(imei: string): Promise<HandsetMasterRo
   return query<HandsetMasterRow>(MASTER_SQL, { imei });
 }
 
+export async function lookupRouterMaster(serial: string): Promise<HandsetMasterRow[]> {
+  return query<HandsetMasterRow>(ROUTER_MASTER_SQL, { imei: serial });
+}
+
 export async function lookupSales(txn: string, imei: string): Promise<SalesRow[]> {
   return query<SalesRow>(SALES_SQL, { txn, imei });
 }
 
 export async function lookupSalesByTxn(txn: string): Promise<SalesRow[]> {
   return query<SalesRow>(SALES_BY_TXN_SQL, { txn });
+}
+
+export async function lookupRouterSalesByTxn(txn: string): Promise<SalesRow[]> {
+  return query<SalesRow>(SALES_BY_TXN_ROUTER_SQL, { txn });
 }
 
 export async function closeOraclePool(): Promise<void> {

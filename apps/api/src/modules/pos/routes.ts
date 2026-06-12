@@ -1,15 +1,17 @@
 /**
- * POS handset verification (real Oracle production DB, read-only).
- * Two-step flow per the master scripts: IMEI → handset master (+ stock txn) →
- * sales transaction. Handset device type only.
+ * POS device verification (real Oracle production DB, read-only).
+ * Two-step flow: serial/IMEI → stock master (+ stock txn) → sales transaction.
+ *   • Handset       → gsm_imei_master
+ *   • Fixed Wireless → inv_router_master
  */
 import { Router } from 'express';
+import type { Request, Response } from 'express';
 import { requireRole } from '../../middleware/auth.js';
 import { ApiError } from '../../middleware/error.js';
 import { config } from '../../config.js';
 import {
-  lookupHandsetMaster, lookupSales, lookupSalesByTxn, PosUnavailableError,
-  type HandsetMasterRow, type SalesRow,
+  lookupHandsetMaster, lookupRouterMaster, lookupSales, lookupSalesByTxn, lookupRouterSalesByTxn,
+  PosUnavailableError, type HandsetMasterRow, type SalesRow,
 } from '../../adapters/posOracle.js';
 
 export const posRouter = Router();
@@ -46,23 +48,11 @@ function unavailable(err: unknown): never {
   throw err;
 }
 
-/** GET /pos/handset?imei=… — verify IMEI in POS stock + resolve its sales transaction. */
-posRouter.get('/pos/handset', requireRole(...CAPTURE_ROLES), async (req, res) => {
-  const imei = String(req.query.imei ?? '').replace(/\D/g, '');
-  if (imei.length < 14) throw new ApiError(400, 'IMEI_INVALID', 'Enter a valid IMEI');
-
-  let master: HandsetMasterRow[];
-  try {
-    master = await lookupHandsetMaster(imei);
-  } catch (err) {
-    unavailable(err);
-  }
-
+/** Shared: master rows + sales → the verification response the UI renders. */
+async function resolveStock(master: HandsetMasterRow[], serial: string, notFoundMsg: string): Promise<Record<string, unknown>> {
   if (master.length === 0) {
-    res.json({ found: false, imei, message: 'IMEI not found in Emtel POS stock.', handset: null, stockRecords: [], sales: [], salesFound: false, device: null });
-    return;
+    return { found: false, imei: serial, message: notFoundMsg, handset: null, stockRecords: [], sales: [], salesFound: false, device: null };
   }
-
   const primary = master[0]!;
   const handset = {
     productName: primary.PRODUCTNAME, productCode: primary.PRODUCTCODE, itemCode: primary.ITEM_CODE,
@@ -70,67 +60,74 @@ posRouter.get('/pos/handset', requireRole(...CAPTURE_ROLES), async (req, res) =>
     stockStatus: primary.STOCK_STATUS, subStatus: primary.SUBSTATUS,
     locationCode: primary.LOCATIONCODE, locationName: primary.LOCATIONNAME,
   };
-
-  // distinct stock transaction numbers → resolve their sales lines (cap to keep load low)
   const txns = [...new Set(master.map((m) => m.TRANSACTION_NUM).filter(Boolean))].slice(0, 5);
   let sales: SalesRow[] = [];
-  try {
-    for (const txn of txns) {
-      const rows = await lookupSales(txn, imei);
-      sales = sales.concat(rows);
-    }
-  } catch (err) {
-    unavailable(err);
-  }
+  for (const txn of txns) sales = sales.concat(await lookupSales(txn, serial));
 
   const saleDate = parseTransDate(sales[0]?.TRANS_DATE);
-  res.json({
+  return {
     found: true,
-    imei,
+    imei: serial,
     handset,
     stockRecords: master.map((m) => ({ transactionNum: m.TRANSACTION_NUM, locationName: m.LOCATIONNAME, subStatus: m.SUBSTATUS, stockStatus: m.STOCK_STATUS })),
     sales,
     salesFound: sales.length > 0,
-    salesMessage: sales.length > 0 ? null : 'No sales transaction found for this IMEI.',
-    device: deriveDevice(primary.PRODUCTNAME, imei, saleDate),
-  });
-});
+    salesMessage: sales.length > 0 ? null : 'No sales transaction found for this serial.',
+    device: deriveDevice(primary.PRODUCTNAME, serial, saleDate),
+  };
+}
 
-/** GET /pos/handset/by-sales-txn?txn=… — handset line items for a POS sales transaction. */
-posRouter.get('/pos/handset/by-sales-txn', requireRole(...CAPTURE_ROLES), async (req, res) => {
-  const txn = String(req.query.txn ?? '').trim();
-  if (txn.length < 3) throw new ApiError(400, 'VALIDATION_FAILED', 'Enter a sales transaction number');
-
-  let rows: SalesRow[];
-  try {
-    rows = await lookupSalesByTxn(txn);
-  } catch (err) {
-    unavailable(err);
-  }
-
-  if (rows.length === 0) {
-    res.json({ found: false, txn, lines: [], message: 'No handset sale found for this transaction number.' });
-    return;
-  }
-
+/** Shared: build the by-transaction line-item response. */
+function buildTxnLines(rows: SalesRow[], txn: string, notFoundMsg: string): Record<string, unknown> {
+  if (rows.length === 0) return { found: false, txn, lines: [], message: notFoundMsg };
   const lines = rows.map((r) => {
     const saleDate = parseTransDate(r.TRANS_DATE);
     return {
-      imei: r.START_SERIAL,
-      productName: r.ITEM_DESC,
-      productCode: r.ITEM_IDENTIFIER,
-      productFamily: r.PRODUCTFAMILY,
-      saleDate,
-      transDate: r.TRANS_DATE,
-      customerName: r.CUSTOMERNAME,
-      customerType: r.CUSTOMERTYPE,
-      serviceNo: r.SERVICE_NO,
-      location: r.LOCATION,
-      itemPrice: r.ITEM_PRICE,
-      cancelled: Boolean(r.CANCELLATION_TRANS_NO),
+      imei: r.START_SERIAL, productName: r.ITEM_DESC, productCode: r.ITEM_IDENTIFIER, productFamily: r.PRODUCTFAMILY,
+      saleDate, transDate: r.TRANS_DATE, customerName: r.CUSTOMERNAME, customerType: r.CUSTOMERTYPE,
+      serviceNo: r.SERVICE_NO, location: r.LOCATION, itemPrice: r.ITEM_PRICE, cancelled: Boolean(r.CANCELLATION_TRANS_NO),
       device: deriveDevice(r.ITEM_DESC, r.START_SERIAL, saleDate),
     };
   });
+  return { found: true, txn, lines, message: null };
+}
 
-  res.json({ found: true, txn, lines, message: null });
+function serialParam(req: Request): string {
+  return String(req.query.serial ?? req.query.imei ?? '').replace(/\D/g, '');
+}
+
+// ── Handset ────────────────────────────────────────────────
+posRouter.get('/pos/handset', requireRole(...CAPTURE_ROLES), async (req, res) => {
+  const imei = serialParam(req);
+  if (imei.length < 14) throw new ApiError(400, 'IMEI_INVALID', 'Enter a valid IMEI');
+  try {
+    const master = await lookupHandsetMaster(imei);
+    res.json(await resolveStock(master, imei, 'IMEI not found in Emtel POS stock.'));
+  } catch (err) { unavailable(err); }
+});
+
+posRouter.get('/pos/handset/by-sales-txn', requireRole(...CAPTURE_ROLES), async (req: Request, res: Response) => {
+  const txn = String(req.query.txn ?? '').trim();
+  if (txn.length < 3) throw new ApiError(400, 'VALIDATION_FAILED', 'Enter a sales transaction number');
+  try {
+    res.json(buildTxnLines(await lookupSalesByTxn(txn), txn, 'No handset sale found for this transaction number.'));
+  } catch (err) { unavailable(err); }
+});
+
+// ── Fixed Wireless (router) ────────────────────────────────
+posRouter.get('/pos/router', requireRole(...CAPTURE_ROLES), async (req, res) => {
+  const serial = serialParam(req);
+  if (serial.length < 6) throw new ApiError(400, 'IMEI_INVALID', 'Enter a valid serial / IMEI');
+  try {
+    const master = await lookupRouterMaster(serial);
+    res.json(await resolveStock(master, serial, 'Serial not found in Emtel POS router stock.'));
+  } catch (err) { unavailable(err); }
+});
+
+posRouter.get('/pos/router/by-sales-txn', requireRole(...CAPTURE_ROLES), async (req: Request, res: Response) => {
+  const txn = String(req.query.txn ?? '').trim();
+  if (txn.length < 3) throw new ApiError(400, 'VALIDATION_FAILED', 'Enter a sales transaction number');
+  try {
+    res.json(buildTxnLines(await lookupRouterSalesByTxn(txn), txn, 'No router sale found for this transaction number.'));
+  } catch (err) { unavailable(err); }
 });
