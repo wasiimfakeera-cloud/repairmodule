@@ -50,6 +50,18 @@ export const config = {
     remoteIp: env('CRM_REMOTE_IP', '10.80.3.201'),
     timeoutMs: Number(env('CRM_TIMEOUT_MS', '12000')),
   },
+  // Oracle POS (production, read-only) — handset IMEI / sales verification
+  oracle: {
+    enabled: env('ORA_ENABLED', 'true') === 'true',
+    user: process.env.ORA_USER ?? '',
+    password: process.env.ORA_PASSWORD ?? '',
+    connectString: env('ORA_CONNECT_STRING', '172.26.64.55:1521/EMORAPDB'),
+    poolMin: Number(env('ORA_POOL_MIN', '0')),
+    poolMax: Number(env('ORA_POOL_MAX', '3')),
+    queryTimeoutMs: Number(env('ORA_QUERY_TIMEOUT_MS', '15000')),
+    warrantyDays: Number(env('ORA_WARRANTY_DAYS', '365')),
+    rowCap: Number(env('ORA_ROW_CAP', '50')),
+  },
   dmsStoreDir: path.resolve(env('DMS_STORE_DIR', './mocks/dms-store')),
   workerInline: env('WORKER_INLINE', 'true') === 'true',
   outboxPollMs: Number(env('OUTBOX_POLL_MS', '2000')),
