@@ -20,6 +20,23 @@ export function Loans() {
   const [issueRoId, setIssueRoId] = useState('');
   const [issueTier, setIssueTier] = useState('ENTRY');
   const [error, setError] = useState('');
+  const [returnLoanId, setReturnLoanId] = useState<number | null>(null);
+  const [returnDamage, setReturnDamage] = useState(false);
+
+  const returnLoan = useMutation({
+    mutationFn: (loanId: number) =>
+      api(`/api/v1/loans/${loanId}/return`, {
+        method: 'POST',
+        idempotencyKey: crypto.randomUUID(),
+        body: { damageNoted: returnDamage },
+      }),
+    onSuccess: () => {
+      setReturnLoanId(null);
+      setReturnDamage(false);
+      void qc.invalidateQueries({ queryKey: ['loans'] });
+      void qc.invalidateQueries({ queryKey: ['loan-pool'] });
+    },
+  });
 
   const pool = useQuery({ queryKey: ['loan-pool'], queryFn: () => api<{ items: PoolDevice[] }>('/api/v1/loan-pool') });
   const loans = useQuery({ queryKey: ['loans'], queryFn: () => api<{ items: Loan[] }>('/api/v1/loans') });
@@ -117,20 +134,7 @@ export function Loans() {
                     </span>
                   </td>
                   <td className="px-3 py-2">
-                    <button
-                      type="button"
-                      className="btn-secondary text-xs"
-                      onClick={() =>
-                        api(`/api/v1/loans/${l.loan_id}/return`, {
-                          method: 'POST',
-                          idempotencyKey: crypto.randomUUID(),
-                          body: { damageNoted: confirm('Damage noted? OK = yes, Cancel = no') },
-                        }).then(() => {
-                          void qc.invalidateQueries({ queryKey: ['loans'] });
-                          void qc.invalidateQueries({ queryKey: ['loan-pool'] });
-                        })
-                      }
-                    >
+                    <button type="button" className="btn-secondary text-xs" onClick={() => { setReturnLoanId(l.loan_id); setReturnDamage(false); }}>
                       Return
                     </button>
                   </td>
@@ -140,6 +144,25 @@ export function Loans() {
           </table>
         )}
       </div>
+
+      {returnLoanId !== null && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center" style={{ background: 'rgb(17 17 17 / 0.4)' }} onClick={() => setReturnLoanId(null)}>
+          <div className="card p-6 w-[30rem] flex flex-col gap-3" onClick={(e) => e.stopPropagation()}>
+            <h2 className="font-semibold text-lg">Record loan return</h2>
+            <p className="text-sm" style={{ color: 'var(--ink-600)' }}>Confirm the loan device has been returned and flag any damage found on inspection.</p>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" className="w-auto" checked={returnDamage} onChange={(e) => setReturnDamage(e.target.checked)} />
+              Damage noted on the returned loan device
+            </label>
+            <div className="flex gap-2 justify-end pt-1">
+              <button type="button" className="btn-secondary" onClick={() => setReturnLoanId(null)}>Cancel</button>
+              <button type="button" className="btn-primary" disabled={returnLoan.isPending} onClick={() => returnLoan.mutate(returnLoanId)}>
+                {returnLoan.isPending ? 'Recording…' : 'Confirm return'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

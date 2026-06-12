@@ -6,6 +6,7 @@ import { api, ApiProblem } from '../lib/api';
 import { JourneyRail } from '../components/JourneyRail';
 import type { HistoryEntry } from '../components/JourneyRail';
 import { ErrorState, MonoId, SkeletonRows, SlaChip, WorkflowChip } from '../components/ui';
+import { isValidImei } from '@rms/shared';
 import type { RoStatus, SlaState, WorkflowType } from '@rms/shared';
 
 interface AllowedEvent { event: string; label: string; to: RoStatus; enabled: boolean; disabledReason?: string }
@@ -47,67 +48,144 @@ const mur = (cents: number) => `MUR ${(cents / 100).toLocaleString('en-MU', { mi
 const fmtMU = (iso: string) =>
   new Date(iso).toLocaleString('en-MU', { timeZone: 'Indian/Mauritius', dateStyle: 'medium', timeStyle: 'short' });
 
-/** Events that need a payload: minimal inline prompts for the v1 console. */
-function payloadFor(event: string): Record<string, unknown> | null {
-  switch (event) {
-    case 'MARK_REPAIRED': {
-      const diagnosis = prompt('Diagnosis:');
-      const actions = prompt('Repair actions taken:');
-      return diagnosis && actions ? { diagnosis, actions } : null;
-    }
-    case 'MARK_NOT_REPAIRED': {
-      const reason = prompt('Reason (BER / no fault found / parts unavailable…):');
-      return reason ? { reason } : null;
-    }
-    case 'REPAIR_IN_HOUSE': {
-      const diagnosis = prompt('Diagnostic finding (minor fault repairable at Emtel):');
-      return diagnosis ? { diagnosis } : null;
-    }
-    // REFER_TO_SERVICE_CENTER is handled by the ReferModal (dropdown selection), not here.
-    case 'RECEIVE_REPAIRED_FROM_SC': {
-      const scReport = prompt('Service centre report (optional):');
-      return { scReport: scReport || undefined };
-    }
-    case 'RECEIVE_UNREPAIRED_FROM_SC': {
-      const reason = prompt('Service centre reason (BER / parts unavailable…):');
-      return reason ? { reason } : null;
-    }
-    case 'PROPOSE_EXCHANGE': {
-      const justification = prompt('Exchange justification:');
-      return justification ? { justification } : null;
-    }
-    case 'COMPLETE_EXCHANGE': {
-      const newImei = prompt('New device IMEI (15 digits):');
-      return newImei ? { newImei, warrantyMode: 'INHERIT' } : null;
-    }
-    case 'APPROVE_QUOTE':
-      return { decisionChannel: 'IN_STORE' };
-    case 'REJECT_QUOTE': {
-      const reason = prompt('Rejection reason:');
-      return reason ? { decisionChannel: 'IN_STORE', reason } : null;
-    }
-    case 'SEND_QUOTE': {
-      const desc = prompt('Quote line description (e.g. Screen replacement):');
-      const amount = prompt('Amount (MUR):');
-      return desc && amount
-        ? { lines: [{ lineType: 'PART', description: desc, qty: 1, unitCents: Math.round(Number(amount) * 100) }], validDays: 14 }
-        : null;
-    }
-    case 'INITIATE_REFUND': {
-      const reason = prompt('Refund reason:');
-      const amount = prompt('Amount (MUR):');
-      return reason && amount ? { reason, amountCents: Math.round(Number(amount) * 100) } : null;
-    }
-    case 'ISSUE_CREDIT_NOTE': {
-      const amount = prompt('Credit note amount (MUR):');
-      return amount ? { scenario: 'EXTERNAL', amountCents: Math.round(Number(amount) * 100) } : null;
-    }
-    case 'CLOSE_REPAIR':
-      return { disposition: 'RETURNED_TO_CUSTOMER' };
-    default:
-      return {};
-  }
+/**
+ * Declarative action forms — rendered as an in-app modal (no browser prompts).
+ * Free-text fields flow into the transition `reason`, so the detail appears in
+ * the activity feed. SEND_QUOTE has its own line-item builder (QuoteModal).
+ */
+type FieldType = 'text' | 'textarea' | 'number' | 'select' | 'imei';
+interface ActionField {
+  name: string;
+  label: string;
+  type: FieldType;
+  options?: { value: string; label: string }[];
+  optional?: boolean;
+  placeholder?: string;
+  /** number field captured in MUR but submitted in cents. */
+  unit?: 'mur';
 }
+interface ActionForm {
+  title: string;
+  intro?: string;
+  submitLabel: string;
+  fields: ActionField[];
+}
+
+const CHANNEL_OPTS = [
+  { value: 'IN_STORE', label: 'In store (signature)' },
+  { value: 'PHONE', label: 'Phone (recorded call)' },
+  { value: 'EMAIL', label: 'Email' },
+];
+
+const ACTION_FORMS: Record<string, ActionForm> = {
+  MARK_REPAIRED: {
+    title: 'QC passed — mark repaired',
+    submitLabel: 'Mark repaired',
+    fields: [
+      { name: 'diagnosis', label: 'Diagnosis', type: 'textarea', placeholder: 'What was found' },
+      { name: 'actions', label: 'Repair actions taken', type: 'textarea', placeholder: 'What was done' },
+    ],
+  },
+  MARK_NOT_REPAIRED: {
+    title: 'Mark not repaired',
+    submitLabel: 'Mark not repaired',
+    fields: [{ name: 'reason', label: 'Reason', type: 'textarea', placeholder: 'BER / no fault found / parts unavailable…' }],
+  },
+  REPAIR_IN_HOUSE: {
+    title: 'Repair in-house at Emtel',
+    intro: 'Minor fault repairable by the HO team without referring to a service centre.',
+    submitLabel: 'Start in-house repair',
+    fields: [{ name: 'diagnosis', label: 'Diagnostic finding', type: 'textarea', placeholder: 'e.g. Loose display connector' }],
+  },
+  RECEIVE_REPAIRED_FROM_SC: {
+    title: 'Receive repaired unit — HO QC check',
+    submitLabel: 'Receive for QC',
+    fields: [{ name: 'scReport', label: 'Service centre report', type: 'textarea', optional: true, placeholder: 'Optional — what the partner reported' }],
+  },
+  RECEIVE_UNREPAIRED_FROM_SC: {
+    title: 'Receive unrepaired unit from service centre',
+    submitLabel: 'Receive (not repaired)',
+    fields: [{ name: 'reason', label: 'Service centre reason', type: 'textarea', placeholder: 'BER / parts unavailable…' }],
+  },
+  PROPOSE_EXCHANGE: {
+    title: 'Propose supplier exchange',
+    submitLabel: 'Propose exchange',
+    fields: [
+      { name: 'justification', label: 'Justification', type: 'textarea', placeholder: 'Why a replacement instead of repair' },
+      { name: 'supplierRef', label: 'Supplier reference', type: 'text', optional: true },
+    ],
+  },
+  COMPLETE_EXCHANGE: {
+    title: 'Execute IMEI exchange',
+    submitLabel: 'Execute exchange',
+    fields: [
+      { name: 'newImei', label: 'New device IMEI', type: 'imei' },
+      {
+        name: 'warrantyMode',
+        label: 'Warranty',
+        type: 'select',
+        options: [
+          { value: 'INHERIT', label: 'Inherit remaining original warranty' },
+          { value: 'FRESH', label: 'Fresh warranty from supplier' },
+        ],
+      },
+      { name: 'supplierRef', label: 'Supplier reference', type: 'text', optional: true },
+    ],
+  },
+  APPROVE_QUOTE: {
+    title: 'Record customer approval',
+    submitLabel: 'Record approval',
+    fields: [{ name: 'decisionChannel', label: 'Decision channel', type: 'select', options: CHANNEL_OPTS }],
+  },
+  REJECT_QUOTE: {
+    title: 'Record customer rejection',
+    submitLabel: 'Record rejection',
+    fields: [
+      { name: 'decisionChannel', label: 'Decision channel', type: 'select', options: CHANNEL_OPTS },
+      { name: 'reason', label: 'Reason', type: 'textarea' },
+    ],
+  },
+  INITIATE_REFUND: {
+    title: 'Initiate refund / credit note',
+    submitLabel: 'Initiate refund',
+    fields: [
+      { name: 'reason', label: 'Reason', type: 'textarea' },
+      { name: 'amountCents', label: 'Amount', type: 'number', unit: 'mur' },
+    ],
+  },
+  ISSUE_CREDIT_NOTE: {
+    title: 'Issue credit note',
+    submitLabel: 'Issue credit note',
+    fields: [
+      {
+        name: 'scenario',
+        label: 'Scenario',
+        type: 'select',
+        options: [
+          { value: 'INTERNAL', label: 'Internal (POS sales return)' },
+          { value: 'EXTERNAL', label: 'External credit note' },
+        ],
+      },
+      { name: 'amountCents', label: 'Amount', type: 'number', unit: 'mur' },
+    ],
+  },
+  CLOSE_REPAIR: {
+    title: 'Close repair order',
+    submitLabel: 'Close repair',
+    fields: [
+      {
+        name: 'disposition',
+        label: 'Disposition',
+        type: 'select',
+        options: [
+          { value: 'RETURNED_TO_CUSTOMER', label: 'Returned to customer' },
+          { value: 'RETAINED_FAULTY', label: 'Retained as faulty' },
+        ],
+      },
+      { name: 'signOff', label: 'Sign-off note', type: 'text', optional: true },
+    ],
+  },
+};
 
 export function RoDetail() {
   const { id } = useParams();
@@ -117,6 +195,9 @@ export function RoDetail() {
   const [actionError, setActionError] = useState('');
   const [referOpen, setReferOpen] = useState(false);
   const [notifyOpen, setNotifyOpen] = useState(false);
+  const [actionEvent, setActionEvent] = useState<string | null>(null);
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const [loanReturnId, setLoanReturnId] = useState<number | null>(null);
 
   const { data: ro, isLoading, isError, refetch } = useQuery({
     queryKey: ['ro', id],
@@ -124,17 +205,32 @@ export function RoDetail() {
   });
 
   const transition = useMutation({
-    mutationFn: ({ event, payload }: { event: string; payload: Record<string, unknown> }) =>
+    mutationFn: ({ event, payload, reason }: { event: string; payload: Record<string, unknown>; reason?: string }) =>
       api(`/api/v1/repair-orders/${id}/transitions`, {
         method: 'POST',
         idempotencyKey: crypto.randomUUID(),
-        body: { event, payload },
+        body: { event, payload, reason },
       }),
     onSuccess: () => {
       setActionError('');
+      setActionEvent(null);
+      setQuoteOpen(false);
       void qc.invalidateQueries({ queryKey: ['ro', id] });
     },
     onError: (err) => setActionError(err instanceof ApiProblem ? err.message : 'Transition failed'),
+  });
+
+  const loanReturn = useMutation({
+    mutationFn: ({ loanId, damageNoted }: { loanId: number; damageNoted: boolean }) =>
+      api(`/api/v1/loans/${loanId}/return`, {
+        method: 'POST',
+        idempotencyKey: crypto.randomUUID(),
+        body: { damageNoted },
+      }),
+    onSuccess: () => {
+      setLoanReturnId(null);
+      void qc.invalidateQueries({ queryKey: ['ro', id] });
+    },
   });
 
   const addComment = useMutation({
@@ -304,12 +400,11 @@ export function RoDetail() {
                   className={a.enabled ? 'btn-primary w-full' : 'btn-secondary w-full opacity-60 cursor-not-allowed'}
                   disabled={!a.enabled || transition.isPending}
                   onClick={() => {
-                    if (a.event === 'REFER_TO_SERVICE_CENTER') {
-                      setReferOpen(true);
-                      return;
-                    }
-                    const payload = payloadFor(a.event);
-                    if (payload !== null) transition.mutate({ event: a.event, payload });
+                    setActionError('');
+                    if (a.event === 'REFER_TO_SERVICE_CENTER') return setReferOpen(true);
+                    if (a.event === 'SEND_QUOTE') return setQuoteOpen(true);
+                    if (ACTION_FORMS[a.event]) return setActionEvent(a.event);
+                    transition.mutate({ event: a.event, payload: {} });
                   }}
                 >
                   {a.label}
@@ -393,17 +488,7 @@ export function RoDetail() {
                     Issued {fmtMU(l.issued_at)} · {l.returned_at ? `returned ${fmtMU(l.returned_at)}${l.damage_noted ? ' (damage noted)' : ''}` : 'outstanding'}
                   </div>
                   {!l.returned_at && (
-                    <button
-                      type="button"
-                      className="btn-secondary self-start"
-                      onClick={() =>
-                        api(`/api/v1/loans/${l.loan_id}/return`, {
-                          method: 'POST',
-                          idempotencyKey: crypto.randomUUID(),
-                          body: { damageNoted: confirm('Damage noted on the loan device? OK = yes, Cancel = no') },
-                        }).then(() => qc.invalidateQueries({ queryKey: ['ro', id] }))
-                      }
-                    >
+                    <button type="button" className="btn-secondary self-start" onClick={() => setLoanReturnId(l.loan_id)}>
                       Record loan return
                     </button>
                   )}
@@ -441,6 +526,211 @@ export function RoDetail() {
           }}
         />
       )}
+
+      {actionEvent && ACTION_FORMS[actionEvent] && (
+        <ActionModal
+          form={ACTION_FORMS[actionEvent]!}
+          pending={transition.isPending}
+          error={actionError}
+          onClose={() => setActionEvent(null)}
+          onSubmit={({ payload, reason }) => transition.mutate({ event: actionEvent, payload, reason })}
+        />
+      )}
+
+      {quoteOpen && (
+        <QuoteModal
+          pending={transition.isPending}
+          error={actionError}
+          onClose={() => setQuoteOpen(false)}
+          onSubmit={({ payload, reason }) => transition.mutate({ event: 'SEND_QUOTE', payload, reason })}
+        />
+      )}
+
+      {loanReturnId !== null && (
+        <LoanReturnModal
+          pending={loanReturn.isPending}
+          onClose={() => setLoanReturnId(null)}
+          onSubmit={(damageNoted) => loanReturn.mutate({ loanId: loanReturnId, damageNoted })}
+        />
+      )}
+    </div>
+  );
+}
+
+interface ActionResult { payload: Record<string, unknown>; reason?: string }
+
+/** Generic in-app action form modal — replaces the old browser prompts. */
+function ActionModal({
+  form,
+  pending,
+  error,
+  onClose,
+  onSubmit,
+}: {
+  form: ActionForm;
+  pending: boolean;
+  error: string;
+  onClose: () => void;
+  onSubmit: (r: ActionResult) => void;
+}) {
+  const [values, setValues] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    for (const f of form.fields) if (f.type === 'select' && f.options?.[0]) init[f.name] = f.options[0].value;
+    return init;
+  });
+
+  const set = (name: string, v: string) => setValues((cur) => ({ ...cur, [name]: v }));
+  const val = (name: string) => values[name] ?? '';
+
+  const missing = form.fields.find((f) => !f.optional && val(f.name).trim() === '');
+  const imeiBad = form.fields.some((f) => f.type === 'imei' && val(f.name) !== '' && !isValidImei(val(f.name)));
+  const canSubmit = !missing && !imeiBad && !pending;
+
+  const submit = () => {
+    const payload: Record<string, unknown> = {};
+    const reasonParts: string[] = [];
+    for (const f of form.fields) {
+      const raw = val(f.name).trim();
+      if (raw === '' && f.optional) continue;
+      if (f.type === 'number' && f.unit === 'mur') payload[f.name] = Math.round(Number(raw) * 100);
+      else payload[f.name] = raw;
+      if ((f.type === 'textarea' || f.type === 'text') && raw) reasonParts.push(`${f.label}: ${raw}`);
+    }
+    onSubmit({ payload, reason: reasonParts.join(' · ') || undefined });
+  };
+
+  return (
+    <ModalShell title={form.title} onClose={onClose}>
+      {form.intro && <p className="text-sm" style={{ color: 'var(--ink-600)' }}>{form.intro}</p>}
+      {form.fields.map((f) => (
+        <label key={f.name} className="text-sm font-medium">
+          {f.label}{f.optional && <span style={{ color: 'var(--ink-400)' }}> (optional)</span>}
+          {f.type === 'textarea' ? (
+            <textarea rows={3} value={val(f.name)} placeholder={f.placeholder} onChange={(e) => set(f.name, e.target.value)} autoFocus={form.fields[0]!.name === f.name} />
+          ) : f.type === 'select' ? (
+            <select value={val(f.name)} onChange={(e) => set(f.name, e.target.value)}>
+              {f.options!.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          ) : f.type === 'imei' ? (
+            <input className="mono tracking-wider" maxLength={15} value={val(f.name)} placeholder="15 digits" onChange={(e) => set(f.name, e.target.value.replace(/\D/g, ''))} />
+          ) : f.type === 'number' ? (
+            <div className="flex items-center gap-2">
+              {f.unit === 'mur' && <span style={{ color: 'var(--ink-400)' }}>MUR</span>}
+              <input type="number" min="0" step="0.01" value={val(f.name)} placeholder={f.placeholder} onChange={(e) => set(f.name, e.target.value)} />
+            </div>
+          ) : (
+            <input value={val(f.name)} placeholder={f.placeholder} onChange={(e) => set(f.name, e.target.value)} />
+          )}
+          {f.type === 'imei' && val(f.name).length === 15 && !isValidImei(val(f.name)) && (
+            <span className="text-xs" style={{ color: 'var(--emtel-red-text)' }}>IMEI failed Luhn check</span>
+          )}
+        </label>
+      ))}
+      {error && <div className="text-sm px-3 py-2 rounded-lg" style={{ background: 'var(--sla-red-bg)', color: 'var(--emtel-red-text)' }}>{error}</div>}
+      <ModalButtons onClose={onClose} onSubmit={submit} submitLabel={pending ? 'Working…' : form.submitLabel} disabled={!canSubmit} />
+    </ModalShell>
+  );
+}
+
+/** OOW quote builder with editable line items. */
+function QuoteModal({
+  pending,
+  error,
+  onClose,
+  onSubmit,
+}: {
+  pending: boolean;
+  error: string;
+  onClose: () => void;
+  onSubmit: (r: ActionResult) => void;
+}) {
+  type Line = { lineType: 'PART' | 'LABOUR' | 'OTHER'; description: string; qty: number; unitMur: string };
+  const [lines, setLines] = useState<Line[]>([{ lineType: 'PART', description: '', qty: 1, unitMur: '' }]);
+  const [validDays, setValidDays] = useState(14);
+
+  const setLine = (i: number, patch: Partial<Line>) => setLines((cur) => cur.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+  const total = lines.reduce((s, l) => s + l.qty * (Number(l.unitMur) || 0), 0);
+  const valid = lines.every((l) => l.description.trim() && Number(l.unitMur) >= 0 && l.qty > 0) && !pending;
+
+  const submit = () =>
+    onSubmit({
+      payload: {
+        lines: lines.map((l) => ({ lineType: l.lineType, description: l.description.trim(), qty: l.qty, unitCents: Math.round(Number(l.unitMur) * 100) })),
+        validDays,
+      },
+      reason: `Quote: ${lines.length} line(s), total MUR ${total.toLocaleString('en-MU', { minimumFractionDigits: 2 })}`,
+    });
+
+  return (
+    <ModalShell title="Submit repair quote" onClose={onClose} wide>
+      {lines.map((l, i) => (
+        <div key={i} className="flex gap-2 items-end">
+          <label className="text-xs font-medium w-24">Type
+            <select value={l.lineType} onChange={(e) => setLine(i, { lineType: e.target.value as Line['lineType'] })}>
+              <option value="PART">Part</option><option value="LABOUR">Labour</option><option value="OTHER">Other</option>
+            </select>
+          </label>
+          <label className="text-xs font-medium flex-1">Description
+            <input value={l.description} onChange={(e) => setLine(i, { description: e.target.value })} placeholder="e.g. Screen replacement" />
+          </label>
+          <label className="text-xs font-medium w-16">Qty
+            <input type="number" min="1" value={l.qty} onChange={(e) => setLine(i, { qty: Math.max(1, Number(e.target.value)) })} />
+          </label>
+          <label className="text-xs font-medium w-28">Unit (MUR)
+            <input type="number" min="0" step="0.01" value={l.unitMur} onChange={(e) => setLine(i, { unitMur: e.target.value })} />
+          </label>
+          {lines.length > 1 && (
+            <button type="button" className="btn-secondary text-xs mb-0.5" onClick={() => setLines((cur) => cur.filter((_, idx) => idx !== i))}>✕</button>
+          )}
+        </div>
+      ))}
+      <div className="flex items-center justify-between">
+        <button type="button" className="btn-secondary text-sm" onClick={() => setLines((cur) => [...cur, { lineType: 'PART', description: '', qty: 1, unitMur: '' }])}>
+          + Add line
+        </button>
+        <div className="text-sm font-semibold">Total: <span className="mono">MUR {total.toLocaleString('en-MU', { minimumFractionDigits: 2 })}</span></div>
+      </div>
+      <label className="text-sm font-medium">Valid for (days)
+        <input type="number" min="1" max="90" value={validDays} onChange={(e) => setValidDays(Number(e.target.value))} className="w-24" />
+      </label>
+      {error && <div className="text-sm px-3 py-2 rounded-lg" style={{ background: 'var(--sla-red-bg)', color: 'var(--emtel-red-text)' }}>{error}</div>}
+      <ModalButtons onClose={onClose} onSubmit={submit} submitLabel={pending ? 'Sending…' : 'Send quote to customer'} disabled={!valid} />
+    </ModalShell>
+  );
+}
+
+/** Loan return — damage choice without a browser confirm(). */
+function LoanReturnModal({ pending, onClose, onSubmit }: { pending: boolean; onClose: () => void; onSubmit: (damageNoted: boolean) => void }) {
+  const [damageNoted, setDamageNoted] = useState(false);
+  return (
+    <ModalShell title="Record loan return" onClose={onClose}>
+      <p className="text-sm" style={{ color: 'var(--ink-600)' }}>Confirm the loan device has been returned and flag any damage found on inspection.</p>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" className="w-auto" checked={damageNoted} onChange={(e) => setDamageNoted(e.target.checked)} />
+        Damage noted on the returned loan device
+      </label>
+      <ModalButtons onClose={onClose} onSubmit={() => onSubmit(damageNoted)} submitLabel={pending ? 'Recording…' : 'Confirm return'} disabled={pending} />
+    </ModalShell>
+  );
+}
+
+/** Shared modal shell + footer buttons. */
+function ModalShell({ title, onClose, wide, children }: { title: string; onClose: () => void; wide?: boolean; children: React.ReactNode }) {
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center" style={{ background: 'rgb(17 17 17 / 0.4)' }} onClick={onClose}>
+      <div className={`card p-6 ${wide ? 'w-[44rem]' : 'w-[30rem]'} max-h-[90vh] overflow-auto flex flex-col gap-3`} onClick={(e) => e.stopPropagation()}>
+        <h2 className="font-semibold text-lg">{title}</h2>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function ModalButtons({ onClose, onSubmit, submitLabel, disabled }: { onClose: () => void; onSubmit: () => void; submitLabel: string; disabled: boolean }) {
+  return (
+    <div className="flex gap-2 justify-end pt-1">
+      <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
+      <button type="button" className="btn-primary" disabled={disabled} onClick={onSubmit}>{submitLabel}</button>
     </div>
   );
 }

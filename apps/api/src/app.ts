@@ -8,6 +8,7 @@ import { loanRouter } from './modules/loan/routes.js';
 import { warehouseRouter } from './modules/warehouse/routes.js';
 import { notificationRouter } from './modules/notification/routes.js';
 import { adminRouter } from './modules/admin/routes.js';
+import { customerRouter } from './modules/customer/routes.js';
 import { auditorReadOnly, requireAuth } from './middleware/auth.js';
 import { idempotency } from './middleware/idempotency.js';
 import { errorHandler } from './middleware/error.js';
@@ -47,6 +48,7 @@ export function buildApp(): express.Express {
   api.use(warehouseRouter);
   api.use(notificationRouter);
   api.use(adminRouter);
+  api.use(customerRouter);
   app.use('/api/v1', api);
 
   app.use(errorHandler);
