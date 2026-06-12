@@ -31,9 +31,12 @@ async function run(): Promise<void> {
       ('NOKI', N'HMD Global (Nokia)',       'care@hmd.example');
     -- External service-centre partners (Emtel is NOT a repair centre; HO refers units out)
     INSERT INTO rms.Repair_Center (code, name, location_tag, supplier_id) VALUES
-      ('SC1', N'FoneCare Service Centre Port Louis', 'CENTER:1', 1),
-      ('SC2', N'TechFix Service Centre Ebène',       'CENTER:2', 2),
-      ('SC3', N'iCare Service Centre Curepipe',      'CENTER:3', 3);
+      ('SC_SAMSUNG', N'Samsung Authorised Service Centre',  'CENTER:1', 1),
+      ('SC_APPLE',   N'Apple Authorised Service Centre',    'CENTER:2', 2),
+      ('SC_XIAOMI',  N'Xiaomi Service Centre',              'CENTER:3', 3),
+      ('SC_HUAWEI',  N'Huawei Service Centre',              'CENTER:4', NULL),
+      ('SC_NOKIA',   N'HMD / Nokia Service Centre',         'CENTER:5', 4),
+      ('SC_MULTI',   N'FoneCare Multi-brand Service Centre', 'CENTER:6', NULL);
     INSERT INTO rms.Sla_Policy (workflow_type, supplier_id, target_business_days, amber_pct) VALUES
       ('WARRANTY', NULL, 10, 70), ('OOW', NULL, 3, 70), ('OBF', NULL, 2, 70);
     INSERT INTO rms.Holiday_Calendar (holiday_date, name) VALUES

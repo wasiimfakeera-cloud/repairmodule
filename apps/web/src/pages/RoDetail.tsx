@@ -62,11 +62,7 @@ function payloadFor(event: string): Record<string, unknown> | null {
       const diagnosis = prompt('Diagnostic finding (minor fault repairable at Emtel):');
       return diagnosis ? { diagnosis } : null;
     }
-    case 'REFER_TO_SERVICE_CENTER': {
-      const serviceCenterId = prompt('Service centre ID (see Admin → service centres; e.g. 1 or 2):');
-      const reason = prompt('Referral reason:');
-      return serviceCenterId && reason ? { serviceCenterId: Number(serviceCenterId), reason } : null;
-    }
+    // REFER_TO_SERVICE_CENTER is handled by the ReferModal (dropdown selection), not here.
     case 'RECEIVE_REPAIRED_FROM_SC': {
       const scReport = prompt('Service centre report (optional):');
       return { scReport: scReport || undefined };
@@ -118,6 +114,7 @@ export function RoDetail() {
   const [comment, setComment] = useState('');
   const [customerVisible, setCustomerVisible] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [referOpen, setReferOpen] = useState(false);
 
   const { data: ro, isLoading, isError, refetch } = useQuery({
     queryKey: ['ro', id],
@@ -305,6 +302,10 @@ export function RoDetail() {
                   className={a.enabled ? 'btn-primary w-full' : 'btn-secondary w-full opacity-60 cursor-not-allowed'}
                   disabled={!a.enabled || transition.isPending}
                   onClick={() => {
+                    if (a.event === 'REFER_TO_SERVICE_CENTER') {
+                      setReferOpen(true);
+                      return;
+                    }
                     const payload = payloadFor(a.event);
                     if (payload !== null) transition.mutate({ event: a.event, payload });
                   }}
@@ -404,6 +405,106 @@ export function RoDetail() {
               Due {ro.sla_due_at ? fmtMU(ro.sla_due_at) : '—'} · clock pauses during quote approval and customer pickup.
             </div>
           </div>
+        </div>
+      </div>
+
+      {referOpen && (
+        <ReferModal
+          deviceBrand={ro.brand}
+          onClose={() => setReferOpen(false)}
+          onSubmit={(payload) => {
+            setReferOpen(false);
+            transition.mutate({ event: 'REFER_TO_SERVICE_CENTER', payload });
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+interface ServiceCenter {
+  repair_center_id: number;
+  code: string;
+  name: string;
+}
+
+/** Service-centre referral dialog — dropdown selection + reason (replaces the old prompt). */
+function ReferModal({
+  deviceBrand,
+  onClose,
+  onSubmit,
+}: {
+  deviceBrand: string;
+  onClose: () => void;
+  onSubmit: (payload: { serviceCenterId: number; reason: string }) => void;
+}) {
+  const { data, isLoading } = useQuery({
+    queryKey: ['service-centers'],
+    queryFn: () => api<{ items: ServiceCenter[] }>('/api/v1/service-centers'),
+  });
+  const centers = data?.items ?? [];
+  const [serviceCenterId, setServiceCenterId] = useState<number | ''>('');
+  const [reason, setReason] = useState('');
+
+  // Best-practice default: pre-select the centre matching the device brand
+  useMemo(() => {
+    if (serviceCenterId === '' && centers.length) {
+      const match = centers.find((c) => c.name.toLowerCase().includes(deviceBrand.toLowerCase()));
+      setServiceCenterId((match ?? centers[0]!).repair_center_id);
+    }
+  }, [centers, deviceBrand, serviceCenterId]);
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center"
+      style={{ background: 'rgb(17 17 17 / 0.4)' }}
+      onClick={onClose}
+    >
+      <div className="card p-6 w-[28rem] flex flex-col gap-4" onClick={(e) => e.stopPropagation()}>
+        <h2 className="font-semibold text-lg">Refer to service centre</h2>
+        <p className="text-sm" style={{ color: 'var(--ink-600)' }}>
+          Emtel cannot repair this {deviceBrand} unit in-house. Choose an external partner — the HO team will
+          coordinate updates until the device is returned.
+        </p>
+        <label className="text-sm font-medium">
+          Service centre
+          {isLoading ? (
+            <div className="skeleton h-9 w-full mt-1" />
+          ) : (
+            <select
+              value={serviceCenterId}
+              onChange={(e) => setServiceCenterId(Number(e.target.value))}
+              autoFocus
+            >
+              {centers.map((c) => (
+                <option key={c.repair_center_id} value={c.repair_center_id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </label>
+        <label className="text-sm font-medium">
+          Referral reason
+          <textarea
+            rows={3}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="e.g. Board-level fault beyond first-line diagnostic; mainboard replacement required"
+          />
+        </label>
+        <div className="flex gap-2 justify-end">
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={serviceCenterId === '' || reason.trim().length < 3}
+            onClick={() => onSubmit({ serviceCenterId: Number(serviceCenterId), reason: reason.trim() })}
+          >
+            Refer &amp; dispatch
+          </button>
         </div>
       </div>
     </div>
