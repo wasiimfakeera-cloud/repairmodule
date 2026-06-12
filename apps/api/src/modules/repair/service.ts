@@ -82,14 +82,27 @@ export async function createRepairOrder(
       req.input('payment', sql.VarChar(10), input.workflowType === 'OOW' ? 'UNPAID' : null);
       req.input('due', sql.DateTime2, dueAt);
       req.input('createdBy', sql.BigInt, user.userId);
+      // Enhancement 1/2: repair contact (notification channel) + device type / sales txn
+      const contact = input.repairContact ?? {
+        name: input.customer.fullName,
+        msisdn: input.customer.msisdn,
+        email: input.customer.email,
+      };
+      req.input('contactName', sql.NVarChar(160), contact.name ?? null);
+      req.input('contactMsisdn', sql.VarChar(15), contact.msisdn ?? null);
+      req.input('contactEmail', sql.NVarChar(160), contact.email ?? null);
+      req.input('deviceType', sql.VarChar(16), input.deviceType ?? 'HANDSET');
+      req.input('salesTxn', sql.VarChar(40), input.salesTxnNo ?? null);
       const res = await req.query(`
         INSERT INTO rms.Repair_Order
           (ro_number, case_group_id, workflow_type, status, customer_id, device_id, current_imei, store_id,
            fault_category, fault_description, condition_json, warranty_override, override_reason,
-           payment_status, sla_due_at, created_by)
+           payment_status, sla_due_at, created_by,
+           repair_contact_name, repair_contact_msisdn, repair_contact_email, device_type, sales_txn_no)
         OUTPUT INSERTED.repair_order_id
         VALUES (@roNumber, @caseGroup, @wf, 'REPAIR_CAPTURED', @customer, @device, @imei, @store,
-                @faultCat, @faultDesc, @cond, @override, @overrideReason, @payment, @due, @createdBy)`);
+                @faultCat, @faultDesc, @cond, @override, @overrideReason, @payment, @due, @createdBy,
+                @contactName, @contactMsisdn, @contactEmail, @deviceType, @salesTxn)`);
       const repairOrderId: number = res.recordset[0].repair_order_id;
 
       await repo.insertHistory(

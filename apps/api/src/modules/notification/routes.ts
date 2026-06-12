@@ -24,7 +24,9 @@ notificationRouter.get('/repair-orders/:id/notification-draft', async (req, res)
   res.json({
     intent,
     keySteps: KEY_STEPS,
-    recipient: { sms: ro.msisdn, email: ro.email },
+    // repair contact is the primary channel; fall back to the account holder
+    recipient: { sms: ro.contact_msisdn ?? ro.msisdn, email: ro.contact_email ?? ro.email },
+    contactName: ro.contact_name ?? ro.full_name,
     cc: ro.customer_type === 'CORPORATE' ? ro.account_manager_email : null,
     draft: buildDraft(intent, ro),
   });
@@ -61,7 +63,7 @@ notificationRouter.post(
     const results: { channel: string; status: string; recipient: string | null }[] = [];
 
     for (const channel of input.channels) {
-      const recipient = channel === 'SMS' ? ro.msisdn : ro.email;
+      const recipient = channel === 'SMS' ? (ro.contact_msisdn ?? ro.msisdn) : (ro.contact_email ?? ro.email);
       if (!recipient) {
         results.push({ channel, status: 'NO_RECIPIENT', recipient: null });
         continue;

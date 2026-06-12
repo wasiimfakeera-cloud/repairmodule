@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Building2, Check, Pencil, Search, User } from 'lucide-react';
+import { Building2, Check, Pencil, Search, Smartphone, User, Wifi } from 'lucide-react';
 import { api, ApiProblem } from '../lib/api';
 import { MonoId } from '../components/ui';
-import { isValidImei, FAULT_CATEGORIES } from '@rms/shared';
-import type { WorkflowType } from '@rms/shared';
+import { isValidImei, FAULT_CATEGORIES, DEVICE_TYPES, DEVICE_TYPE_LABELS } from '@rms/shared';
+import type { DeviceType, WorkflowType } from '@rms/shared';
 
 interface PosLookup {
   pos: {
@@ -30,9 +30,17 @@ interface CrmCustomer {
   resultDesc?: string;
 }
 
+type LookupMode = 'IMEI' | 'SALES_TXN';
+
 export function CreateRepair() {
   const navigate = useNavigate();
+  // ── Device ─────────────────────────────────────────────────
+  const [deviceType, setDeviceType] = useState<DeviceType>('HANDSET');
+  const [lookupMode, setLookupMode] = useState<LookupMode>('IMEI');
   const [imei, setImei] = useState('');
+  const [salesTxnNo, setSalesTxnNo] = useState('');
+  const [txnChecked, setTxnChecked] = useState(false);
+
   const [faultCategory, setFaultCategory] = useState('SCREEN');
   const [faultDescription, setFaultDescription] = useState('');
   const [workflowType, setWorkflowType] = useState<WorkflowType>('WARRANTY');
@@ -52,19 +60,29 @@ export function CreateRepair() {
   const [manualMsisdn, setManualMsisdn] = useState('');
   const [lookupMsg, setLookupMsg] = useState('');
 
+  // ── Repair contact (Enhancement 1) — notification channel ──
+  const [contactName, setContactName] = useState('');
+  const [contactNumber, setContactNumber] = useState('');
+  const [contactEmail, setContactEmail] = useState('');
+
   const imeiValid = isValidImei(imei);
 
   const posQ = useQuery({
     queryKey: ['pos-lookup', imei],
     queryFn: () => api<PosLookup>(`/api/v1/lookup/device/${imei}`),
-    enabled: imeiValid,
+    enabled: imeiValid && lookupMode === 'IMEI',
   });
-  const pos = posQ.data?.pos ?? null;
+  const pos = lookupMode === 'IMEI' ? posQ.data?.pos ?? null : null;
 
-  // auto-suggest workflow from warranty verdict
   useMemo(() => {
     if (pos) setWorkflowType(pos.inWarranty ? 'WARRANTY' : 'OOW');
   }, [pos]);
+
+  // Sales-transaction lookup (POS API pending — returns guidance to capture manually)
+  const txnLookup = useMutation({
+    mutationFn: () => api<{ pending: boolean; message: string }>(`/api/v1/lookup/sales-txn/${encodeURIComponent(salesTxnNo)}`),
+    onSuccess: () => setTxnChecked(true),
+  });
 
   const lookup = useMutation({
     mutationFn: () => api<CrmCustomer>(`/api/v1/customers/lookup?msisdn=${msisdn.replace(/\D/g, '')}`),
@@ -73,6 +91,10 @@ export function CreateRepair() {
         setCrm(c);
         setManualMode(false);
         setLookupMsg('');
+        // Enhancement 1: pre-populate the repair contact from the CRM record
+        setContactName(c.fullName ?? '');
+        setContactNumber(c.msisdn ?? '');
+        setContactEmail(c.email ?? '');
       } else {
         setCrm(null);
         setManualMode(true);
@@ -94,9 +116,11 @@ export function CreateRepair() {
     setLookupMsg('');
     setManualName('');
     setManualEmail('');
+    setContactName('');
+    setContactNumber('');
+    setContactEmail('');
   };
 
-  /** The customer that will be submitted, from CRM or manual entry. */
   const resolvedCustomer =
     crm?.found
       ? {
@@ -116,6 +140,14 @@ export function CreateRepair() {
           }
         : null;
 
+  // Repair contact actually submitted: CRM case uses the editable contact block,
+  // manual case reuses the manually entered customer details.
+  const resolvedContact = crm?.found
+    ? { name: contactName, msisdn: contactNumber.replace(/\D/g, '') || undefined, email: contactEmail || undefined }
+    : manualMode
+      ? { name: manualName, msisdn: manualMsisdn.replace(/\D/g, '') || undefined, email: manualEmail || undefined }
+      : null;
+
   const idempotencyKey = useMemo(() => crypto.randomUUID(), []);
 
   const capture = useMutation({
@@ -125,6 +157,8 @@ export function CreateRepair() {
         idempotencyKey,
         body: {
           imei,
+          deviceType,
+          salesTxnNo: salesTxnNo || undefined,
           workflowType,
           faultCategory,
           faultDescription,
@@ -132,6 +166,7 @@ export function CreateRepair() {
           warrantyOverride,
           overrideReason: warrantyOverride ? overrideReason : undefined,
           customer: resolvedCustomer,
+          repairContact: resolvedContact && resolvedContact.name.length >= 2 ? resolvedContact : undefined,
           device: {
             brand: pos?.brand ?? 'Unknown',
             model: pos?.model ?? 'Unknown',
@@ -146,8 +181,9 @@ export function CreateRepair() {
   });
 
   const customerReady = Boolean(resolvedCustomer && (resolvedCustomer.fullName?.length ?? 0) >= 2);
+  const contactReady = Boolean(resolvedContact && resolvedContact.name.length >= 2);
   const canCapture =
-    imeiValid && customerReady && faultDescription.length >= 5 &&
+    imeiValid && customerReady && contactReady && faultDescription.length >= 5 &&
     (!warrantyOverride || overrideReason.length >= 5) && !capture.isPending;
 
   const checklistOption = (field: keyof typeof condition, value: string, label: string) => (
@@ -166,6 +202,12 @@ export function CreateRepair() {
     </button>
   );
 
+  const seg = (active: boolean) => ({
+    borderColor: active ? 'var(--emtel-red)' : 'var(--line)',
+    background: active ? 'var(--emtel-red-tint)' : 'var(--surface-1)',
+    fontWeight: active ? 600 : 400,
+  });
+
   return (
     <div className="max-w-3xl flex flex-col gap-4">
       <h1 className="text-xl font-bold">Create repair order</h1>
@@ -173,22 +215,87 @@ export function CreateRepair() {
       {/* 1 — Device */}
       <section className="card p-5 flex flex-col gap-3">
         <h2 className="font-semibold">1 · Device</h2>
-        <label className="text-sm font-medium">
-          IMEI (15 digits)
-          <input
-            className="mono text-lg tracking-wider"
-            value={imei}
-            autoFocus
-            maxLength={15}
-            onChange={(e) => setImei(e.target.value.replace(/\D/g, ''))}
-            placeholder="354209…"
-          />
-        </label>
-        {imei.length === 15 && !imeiValid && (
-          <div className="text-sm" style={{ color: 'var(--emtel-red-text)' }}>IMEI failed Luhn check — re-scan or re-type.</div>
+
+        {/* Device type */}
+        <div>
+          <div className="text-sm font-medium mb-1">Device type</div>
+          <div className="flex gap-2">
+            {DEVICE_TYPES.map((t) => (
+              <button
+                key={t}
+                type="button"
+                className="px-4 py-2 rounded-lg border text-sm inline-flex items-center gap-2"
+                style={seg(deviceType === t)}
+                onClick={() => setDeviceType(t)}
+              >
+                {t === 'HANDSET' ? <Smartphone size={15} /> : <Wifi size={15} />}
+                {DEVICE_TYPE_LABELS[t]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Lookup mode */}
+        <div>
+          <div className="text-sm font-medium mb-1">Find device by</div>
+          <div className="flex gap-2">
+            {(['IMEI', 'SALES_TXN'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                className="px-4 py-2 rounded-lg border text-sm"
+                style={seg(lookupMode === m)}
+                onClick={() => setLookupMode(m)}
+              >
+                {m === 'IMEI' ? 'IMEI' : 'Sales transaction number'}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {lookupMode === 'SALES_TXN' && (
+          <div className="flex flex-col gap-2">
+            <label className="text-sm font-medium">
+              Sales transaction number (Main POS)
+              <div className="flex gap-2">
+                <input className="mono" value={salesTxnNo} onChange={(e) => { setSalesTxnNo(e.target.value); setTxnChecked(false); }} placeholder="POS sale reference" />
+                <button type="button" className="btn-secondary inline-flex items-center gap-2" disabled={!salesTxnNo || txnLookup.isPending} onClick={() => txnLookup.mutate()}>
+                  <Search size={15} /> Query
+                </button>
+              </div>
+            </label>
+            {txnChecked && (
+              <div className="text-sm rounded-lg p-3" style={{ background: 'var(--surface-2)', color: 'var(--ink-600)' }}>
+                POS sales-transaction lookup is not yet available. Enter the device IMEI below to continue — the sales
+                reference <span className="mono">{salesTxnNo}</span> will be saved with this repair order.
+              </div>
+            )}
+          </div>
         )}
-        {posQ.isFetching && <div className="skeleton h-16 w-full" />}
-        {imeiValid && !posQ.isFetching && (
+
+        {/* IMEI is always required (one RO = one IMEI). Shown directly in IMEI mode,
+            or as the manual fallback after a sales-transaction query. */}
+        {(lookupMode === 'IMEI' || txnChecked) && (
+          <>
+            <label className="text-sm font-medium">
+              IMEI (15 digits)
+              <input
+                className="mono text-lg tracking-wider"
+                value={imei}
+                autoFocus={lookupMode === 'IMEI'}
+                maxLength={15}
+                onChange={(e) => setImei(e.target.value.replace(/\D/g, ''))}
+                placeholder="354209…"
+              />
+            </label>
+            {imei.length === 15 && !imeiValid && (
+              <div className="text-sm" style={{ color: 'var(--emtel-red-text)' }}>IMEI failed Luhn check — re-scan or re-type.</div>
+            )}
+          </>
+        )}
+
+        {lookupMode === 'IMEI' && posQ.isFetching && <div className="skeleton h-16 w-full" />}
+        {lookupMode === 'IMEI' && imeiValid && !posQ.isFetching && (
           pos ? (
             <div className="rounded-lg p-4 flex flex-col gap-1" style={{ background: 'var(--surface-2)' }}>
               <div className="font-semibold">{pos.brand} {pos.model}</div>
@@ -212,6 +319,7 @@ export function CreateRepair() {
             </div>
           )
         )}
+
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" className="w-auto" checked={warrantyOverride} onChange={(e) => setWarrantyOverride(e.target.checked)} />
           Override warranty decision (logged & Admin-reportable)
@@ -225,7 +333,6 @@ export function CreateRepair() {
       <section className="card p-5 flex flex-col gap-3">
         <h2 className="font-semibold">2 · Customer</h2>
 
-        {/* Lookup bar — hidden once a customer is resolved */}
         {!crm?.found && !manualMode && (
           <div className="flex items-end gap-2">
             <label className="text-sm font-medium flex-1">
@@ -254,7 +361,6 @@ export function CreateRepair() {
           <div className="text-sm px-3 py-2 rounded-lg" style={{ background: 'var(--surface-2)', color: 'var(--ink-600)' }}>{lookupMsg}</div>
         )}
 
-        {/* Found in CRM — display card */}
         {crm?.found && (
           <div className="rounded-lg p-4 flex flex-col gap-3" style={{ background: 'var(--surface-2)' }}>
             <div className="flex items-center gap-2">
@@ -284,15 +390,9 @@ export function CreateRepair() {
               {crm.brn && <Field label="Business reg. no."><MonoId value={crm.brn} /></Field>}
               {crm.address && <Field label="Address" wide>{crm.address}</Field>}
             </div>
-            {crm.customerType === 'CORPORATE' && (
-              <div className="text-xs" style={{ color: 'var(--ink-600)' }}>
-                Corporate customer — notification CC to the account manager applies where configured.
-              </div>
-            )}
           </div>
         )}
 
-        {/* Not found / fallback — manual entry */}
         {manualMode && !crm?.found && (
           <div className="flex flex-col gap-3">
             <div className="grid grid-cols-2 gap-3">
@@ -315,6 +415,35 @@ export function CreateRepair() {
           </div>
         )}
       </section>
+
+      {/* 2b — Repair contact (Enhancement 1) — only when a CRM customer is selected */}
+      {crm?.found && (
+        <section className="card p-5 flex flex-col gap-3">
+          <div>
+            <h2 className="font-semibold">Repair contact</h2>
+            <div className="text-sm" style={{ color: 'var(--ink-600)' }}>
+              Pre-filled from CRM and editable. All repair notifications (SMS / email) are sent to this contact.
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="text-sm font-medium">
+              Repair contact person
+              <input value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="Contact name" />
+            </label>
+            <label className="text-sm font-medium">
+              Repair contact number
+              <input className="mono" value={contactNumber} maxLength={15} onChange={(e) => setContactNumber(e.target.value.replace(/\D/g, ''))} placeholder="Mobile for updates" />
+            </label>
+            <label className="text-sm font-medium col-span-2">
+              Repair contact email
+              <input type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} placeholder="Email for updates" />
+            </label>
+          </div>
+          {!contactReady && (
+            <div className="text-xs" style={{ color: 'var(--emtel-red-text)' }}>A repair contact person is required.</div>
+          )}
+        </section>
+      )}
 
       {/* 3 — Fault & condition */}
       <section className="card p-5 flex flex-col gap-3">
@@ -347,10 +476,7 @@ export function CreateRepair() {
               key={w}
               type="button"
               className="px-4 py-2 rounded-lg border font-medium text-sm"
-              style={{
-                borderColor: workflowType === w ? 'var(--emtel-red)' : 'var(--line)',
-                background: workflowType === w ? 'var(--emtel-red-tint)' : 'var(--surface-1)',
-              }}
+              style={seg(workflowType === w)}
               onClick={() => setWorkflowType(w)}
             >
               {w === 'WARRANTY' ? 'Warranty' : w === 'OOW' ? 'Out of warranty' : 'Out-of-box failure'}

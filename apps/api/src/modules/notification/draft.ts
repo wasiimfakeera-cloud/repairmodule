@@ -20,6 +20,10 @@ export interface RoDraftInfo {
   email: string | null;
   customer_type: 'INDIVIDUAL' | 'CORPORATE';
   account_manager_email: string | null;
+  /** Repair contact = the channel the repair module communicates on. */
+  contact_name: string | null;
+  contact_msisdn: string | null;
+  contact_email: string | null;
 }
 
 export async function loadRoForDraft(id: number): Promise<RoDraftInfo | null> {
@@ -29,7 +33,9 @@ export async function loadRoForDraft(id: number): Promise<RoDraftInfo | null> {
   const res = await req.query(`
     SELECT ro.repair_order_id, ro.ro_number, ro.status, d.brand, d.model,
            s.name AS store_name, rc.name AS center_name,
-           c.full_name, c.msisdn, c.email, c.customer_type, c.account_manager_email
+           c.full_name, c.msisdn, c.email, c.customer_type, c.account_manager_email,
+           ro.repair_contact_name AS contact_name, ro.repair_contact_msisdn AS contact_msisdn,
+           ro.repair_contact_email AS contact_email
     FROM rms.Repair_Order ro
     JOIN rms.Customer c ON c.customer_id = ro.customer_id
     JOIN rms.Device_Master d ON d.device_id = ro.device_id
@@ -65,7 +71,8 @@ export interface Draft {
 
 /** Build SMS + email draft text for a given step from RO data. Pure + deterministic. */
 export function buildDraft(intent: RoStatus, ro: RoDraftInfo): Draft {
-  const name = ro.full_name;
+  // address the repair contact person where one was captured, else the account holder
+  const name = ro.contact_name ?? ro.full_name;
   const device = `${ro.brand} ${ro.model}`;
   const refLine = `ref ${ro.ro_number}`;
   const centre = ro.center_name ?? 'our partner service centre';

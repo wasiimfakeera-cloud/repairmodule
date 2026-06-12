@@ -158,6 +158,11 @@ export interface RoRow {
   payment_status: 'UNPAID' | 'PAID' | 'WAIVED' | null;
   loan_active: boolean;
   disposition: string | null;
+  repair_contact_name: string | null;
+  repair_contact_msisdn: string | null;
+  repair_contact_email: string | null;
+  device_type: 'HANDSET' | 'FIXED_WIRELESS';
+  sales_txn_no: string | null;
   sla_due_at: Date | null;
   sla_state: 'GREEN' | 'AMBER' | 'RED';
   created_at: Date;

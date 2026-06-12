@@ -27,6 +27,11 @@ interface Detail {
   msisdn: string | null;
   email: string | null;
   account_manager_email: string | null;
+  repair_contact_name: string | null;
+  repair_contact_msisdn: string | null;
+  repair_contact_email: string | null;
+  device_type: 'HANDSET' | 'FIXED_WIRELESS';
+  sales_txn_no: string | null;
   brand: string;
   model: string;
   store_name: string;
@@ -338,9 +343,18 @@ export function RoDetail() {
         <div className="flex gap-6 mt-2 text-sm flex-wrap">
           <span>{ro.customer_name}{ro.customer_type === 'CORPORATE' ? ' (Corporate)' : ''}</span>
           {ro.msisdn && <MonoId value={ro.msisdn} />}
-          <span>{ro.brand} {ro.model}</span>
+          <span>{ro.device_type === 'FIXED_WIRELESS' ? 'Fixed Wireless' : 'Handset'} · {ro.brand} {ro.model}</span>
           <span>IMEI <MonoId value={ro.current_imei} /></span>
+          {ro.sales_txn_no && <span style={{ color: 'var(--ink-600)' }}>Sales txn <MonoId value={ro.sales_txn_no} /></span>}
         </div>
+        {ro.repair_contact_name && (
+          <div className="flex gap-2 mt-1 text-sm items-center" style={{ color: 'var(--ink-600)' }}>
+            <span className="px-2 py-0.5 rounded-full text-xs font-semibold" style={{ background: 'var(--surface-2)' }}>Repair contact</span>
+            <span className="font-medium" style={{ color: 'var(--ink-900)' }}>{ro.repair_contact_name}</span>
+            {ro.repair_contact_msisdn && <MonoId value={ro.repair_contact_msisdn} />}
+            {ro.repair_contact_email && <span>{ro.repair_contact_email}</span>}
+          </div>
+        )}
         <JourneyRail
           status={ro.status}
           workflowType={ro.workflow_type}

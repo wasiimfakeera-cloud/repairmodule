@@ -18,8 +18,25 @@ export const ConditionChecklistSchema = z.object({
 });
 export type ConditionChecklist = z.infer<typeof ConditionChecklistSchema>;
 
+export const DEVICE_TYPES = ['HANDSET', 'FIXED_WIRELESS'] as const;
+export type DeviceType = (typeof DEVICE_TYPES)[number];
+
+export const DEVICE_TYPE_LABELS: Record<DeviceType, string> = {
+  HANDSET: 'Handset',
+  FIXED_WIRELESS: 'Fixed Wireless Device',
+};
+
+/** Repair contact — the channel the repair module uses for customer notifications. */
+export const RepairContactSchema = z.object({
+  name: z.string().min(2).max(160),
+  msisdn: z.string().regex(/^\d{7,15}$/).optional(),
+  email: z.string().email().max(160).optional(),
+});
+
 export const CreateRepairOrderSchema = z.object({
   imei: ImeiSchema,
+  deviceType: z.enum(DEVICE_TYPES).default('HANDSET'),
+  salesTxnNo: z.string().max(40).optional(),
   workflowType: z.enum(WORKFLOW_TYPES),
   faultCategory: z.enum(FAULT_CATEGORIES),
   faultDescription: z.string().min(5).max(1000),
@@ -36,6 +53,8 @@ export const CreateRepairOrderSchema = z.object({
     corporateName: z.string().max(160).optional(),
     accountManagerEmail: z.string().email().max(160).optional(),
   }),
+  /** Primary contact for repair notifications; pre-filled from CRM, editable. */
+  repairContact: RepairContactSchema.optional(),
   device: z.object({
     brand: z.string().min(1).max(60),
     model: z.string().min(1).max(120),

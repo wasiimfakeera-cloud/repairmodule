@@ -20,6 +20,9 @@ interface RoNotifyInfo {
   email: string | null;
   customer_type: 'INDIVIDUAL' | 'CORPORATE';
   account_manager_email: string | null;
+  contact_name: string | null;
+  contact_msisdn: string | null;
+  contact_email: string | null;
 }
 
 async function loadRo(repairOrderId: number): Promise<RoNotifyInfo | null> {
@@ -28,7 +31,9 @@ async function loadRo(repairOrderId: number): Promise<RoNotifyInfo | null> {
   req.input('id', sql.BigInt, repairOrderId);
   const res = await req.query(`
     SELECT ro.repair_order_id, ro.ro_number, ro.status, d.brand, d.model, s.name AS store_name,
-           c.full_name, c.msisdn, c.email, c.customer_type, c.account_manager_email
+           c.full_name, c.msisdn, c.email, c.customer_type, c.account_manager_email,
+           ro.repair_contact_name AS contact_name, ro.repair_contact_msisdn AS contact_msisdn,
+           ro.repair_contact_email AS contact_email
     FROM rms.Repair_Order ro
     JOIN rms.Customer c ON c.customer_id = ro.customer_id
     JOIN rms.Device_Master d ON d.device_id = ro.device_id
@@ -97,7 +102,7 @@ export async function handleNotificationEvent(eventType: string, payload: Record
   if (!ro) return;
 
   const vars: Record<string, string> = {
-    customerName: ro.full_name,
+    customerName: ro.contact_name ?? ro.full_name,
     roNumber: ro.ro_number,
     device: `${ro.brand} ${ro.model}`,
     store: ro.store_name,
@@ -108,7 +113,8 @@ export async function handleNotificationEvent(eventType: string, payload: Record
   const notify = getNotifyAdapter();
 
   for (const channel of ['SMS', 'EMAIL'] as const) {
-    const target = channel === 'SMS' ? ro.msisdn : ro.email;
+    // notify the repair contact (primary channel), falling back to the account holder
+    const target = channel === 'SMS' ? (ro.contact_msisdn ?? ro.msisdn) : (ro.contact_email ?? ro.email);
     if (!target) continue;
     const tpl = await loadTemplate(noteCode, ro.customer_type, channel);
     if (!tpl) continue;
