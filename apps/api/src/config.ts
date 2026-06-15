@@ -42,6 +42,13 @@ export const config = {
     refreshTtl: env('JWT_REFRESH_TTL', '7d'),
   },
   integrationMode: env('INTEGRATION_MODE', 'mock') as 'mock' | 'live',
+  // Live SMS gateway (real sends); email stays mock until a gateway is provided.
+  sms: {
+    live: env('SMS_LIVE', 'true') === 'true',
+    url: env('SMS_URL', 'http://172.26.23.97/sendAPI/comm.php'),
+    from: env('SMS_FROM', 'EMTEL'),
+    timeoutMs: Number(env('SMS_TIMEOUT_MS', '12000')),
+  },
   crm: {
     url: env('CRM_URL', 'http://10.80.1.24:8080/services/BcServices'),
     login: env('CRM_LOGIN', 'selfcareCDRQry'),

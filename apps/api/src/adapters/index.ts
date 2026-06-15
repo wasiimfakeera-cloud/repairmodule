@@ -1,5 +1,6 @@
 import { config } from '../config.js';
 import { mockClm, mockDms, mockNotify, mockPos } from './mock.js';
+import { liveNotify } from './liveNotify.js';
 import type { ClmAdapter, DmsAdapter, NotifyAdapter, PosAdapter } from './types.js';
 
 function mode(override: string | undefined): 'mock' | 'live' {
@@ -21,5 +22,7 @@ export function getDmsAdapter(): DmsAdapter {
   return mode(process.env.DMS_MODE) === 'mock' ? mockDms : notImplementedLive('DMS');
 }
 export function getNotifyAdapter(): NotifyAdapter {
-  return mode(process.env.NOTIFY_MODE) === 'mock' ? mockNotify : notImplementedLive('NOTIFY');
+  // Live SMS gateway when enabled (email still mock); else fully mock.
+  if (process.env.NOTIFY_MODE === 'live' || config.sms.live) return liveNotify;
+  return mockNotify;
 }
