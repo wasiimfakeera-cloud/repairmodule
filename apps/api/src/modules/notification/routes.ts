@@ -70,7 +70,7 @@ notificationRouter.post(
     const results: { channel: string; status: string; recipient: string | null }[] = [];
 
     // Save any attachments once (to DMS + Document_Metadata) — emailed as the quotation, etc.
-    const emailAttachments: { filename: string; mimeType: string; dmsRef: string }[] = [];
+    const emailAttachments: { filename: string; mimeType: string; dmsRef: string; content: Buffer }[] = [];
     if (input.attachments?.length && input.channels.includes('EMAIL')) {
       let totalBytes = 0;
       const dms = getDmsAdapter();
@@ -79,7 +79,7 @@ notificationRouter.post(
         totalBytes += content.length;
         if (totalBytes > MAX_ATTACH_BYTES) throw new ApiError(400, 'VALIDATION_FAILED', 'Attachments exceed 8 MB total');
         const { dmsRef } = await dms.uploadDocument({ fileName: a.filename, mimeType: a.mimeType, content });
-        emailAttachments.push({ filename: a.filename, mimeType: a.mimeType, dmsRef });
+        emailAttachments.push({ filename: a.filename, mimeType: a.mimeType, dmsRef, content });
         const doc = pool.request();
         doc.input('ro', sql.BigInt, ro.repair_order_id);
         doc.input('ref', sql.VarChar(120), dmsRef);

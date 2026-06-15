@@ -42,12 +42,25 @@ export const config = {
     refreshTtl: env('JWT_REFRESH_TTL', '7d'),
   },
   integrationMode: env('INTEGRATION_MODE', 'mock') as 'mock' | 'live',
-  // Live SMS gateway (real sends); email stays mock until a gateway is provided.
+  // Live SMS gateway (real sends).
   sms: {
     live: env('SMS_LIVE', 'true') === 'true',
     url: env('SMS_URL', 'http://172.26.23.97/sendAPI/comm.php'),
     from: env('SMS_FROM', 'EMTEL'),
     timeoutMs: Number(env('SMS_TIMEOUT_MS', '12000')),
+  },
+  // Live email via SMTP relay (Microsoft Exchange, plain on :25).
+  email: {
+    live: env('EMAIL_LIVE', 'false') === 'true',
+    host: env('EMAIL_HOST', '172.26.12.20'),
+    port: Number(env('EMAIL_PORT', '25')),
+    secure: env('EMAIL_SECURE', 'false') === 'true',
+    fromAddress: env('EMAIL_FROM', 'ITCSD_Repair@emtel.com'),
+    fromName: env('EMAIL_FROM_NAME', 'ITCSD_Repair'),
+    // optional SMTP AUTH (leave blank for IP-allowed anonymous relay)
+    user: process.env.EMAIL_USER ?? '',
+    pass: process.env.EMAIL_PASS ?? '',
+    timeoutMs: Number(env('EMAIL_TIMEOUT_MS', '15000')),
   },
   crm: {
     url: env('CRM_URL', 'http://10.80.1.24:8080/services/BcServices'),

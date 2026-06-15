@@ -48,6 +48,8 @@ export interface EmailAttachment {
   mimeType: string;
   /** DMS reference where the binary is stored (live adapter fetches it to attach). */
   dmsRef?: string;
+  /** Raw content, when available at send time (avoids a DMS round-trip). */
+  content?: Buffer;
 }
 
 export interface NotifyAdapter {
