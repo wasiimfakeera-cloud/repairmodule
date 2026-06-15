@@ -42,7 +42,7 @@ async function getPool(): Promise<import('oracledb').Pool | null> {
 
 export class PosUnavailableError extends Error {}
 
-async function query<T = Record<string, unknown>>(sql: string, binds: Record<string, unknown>): Promise<T[]> {
+async function query<T = Record<string, unknown>>(sql: string, binds: Record<string, unknown>, maxRows = config.oracle.rowCap): Promise<T[]> {
   const p = await getPool();
   if (!p || !oracledb) throw new PosUnavailableError('Oracle POS is not available');
   const conn = await p.getConnection();
@@ -50,7 +50,7 @@ async function query<T = Record<string, unknown>>(sql: string, binds: Record<str
     conn.callTimeout = config.oracle.queryTimeoutMs; // cap runaway queries → no sustained load
     const res = await conn.execute<T>(sql, binds, {
       outFormat: oracledb.OUT_FORMAT_OBJECT,
-      maxRows: config.oracle.rowCap,
+      maxRows,
     });
     return res.rows ?? [];
   } finally {
@@ -144,6 +144,39 @@ export interface SalesRow {
   LOCATION: string; TRANS_TOTAL_AMT: number; ITEM_DESC: string; ITEM_IDENTIFIER: string; PRODUCTFAMILY: string;
   START_SERIAL: string; ITEM_PRICE: number; QUANTITY: number; LINE_ITEM_AMT: number;
   CANCELLATION_TRANS_NO: string | null; CANCELLEDBY: string | null;
+}
+
+/** Loan-eligible devices at a Customer-Ops loan location (default CUSOPSL). */
+const LOAN_POOL_SQL = `SELECT /*+ FIRST_ROWS(100) */
+    SI.TRANSACTION_NUM_V AS TRANSACTION_NUM, SI.IMEI_NUM_V AS IMEI,
+    LOC.LOCATION_CODE_V AS LOCATIONCODE, LOC.LOCATION_V AS LOCATIONNAME,
+    SI.COST_PRICE_N AS COST_PRICE, SI.STATUS_V AS STOCK_STATUS,
+    ${SUB_STATUS_CASE} AS SUBSTATUS,
+    IM.ITEM_CODE_N AS ITEM_CODE, IM.ITEM_IDENTIFIER_V AS PRODUCTCODE, IM.ITEM_DESC_V AS PRODUCTNAME,
+    IM.ITEM_CAT_DESC_V AS ITEMCATEGORY
+  FROM gsm_imei_master SI
+  JOIN INV_ITEM_MASTER IM ON SI.ITEM_CODE_N = IM.ITEM_CODE_N
+  JOIN CB_RETAIL_OUTLETS LOC ON SI.LOCATION_CODE_N = LOC.LOCATION_CODE_N
+  WHERE LOC.LOCATION_CODE_V = :loc
+  FETCH FIRST 1000 ROWS ONLY`;
+
+export interface LoanEligibleRow {
+  IMEI: string; PRODUCTNAME: string; PRODUCTCODE: string; ITEMCATEGORY: string;
+  SUBSTATUS: string; STOCK_STATUS: string; COST_PRICE: number;
+  LOCATIONCODE: string; LOCATIONNAME: string;
+}
+
+// Short in-memory cache to avoid repeated load on the production DB.
+let loanCache: { loc: string; at: number; rows: LoanEligibleRow[] } | null = null;
+const LOAN_CACHE_MS = 60_000;
+
+export async function lookupLoanEligible(location = 'CUSOPSL', force = false): Promise<LoanEligibleRow[]> {
+  if (!force && loanCache && loanCache.loc === location && Date.now() - loanCache.at < LOAN_CACHE_MS) {
+    return loanCache.rows;
+  }
+  const rows = await query<LoanEligibleRow>(LOAN_POOL_SQL, { loc: location }, 1000);
+  loanCache = { loc: location, at: Date.now(), rows };
+  return rows;
 }
 
 export async function lookupHandsetMaster(imei: string): Promise<HandsetMasterRow[]> {
