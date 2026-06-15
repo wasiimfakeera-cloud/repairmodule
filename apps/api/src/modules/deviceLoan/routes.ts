@@ -15,12 +15,16 @@ export const deviceLoanRouter = Router();
 
 const LOAN_ROLES = ['STORE_AGENT', 'CX_AGENT', 'WAREHOUSE_MANAGER', 'ADMIN'] as const;
 
-async function activeLoanMap(): Promise<Map<string, { device_loan_id: number; borrower_name: string; issued_at: Date; expected_return_at: Date | null }>> {
+interface ActiveLoan {
+  device_loan_id: number; borrower_name: string; borrower_msisdn: string | null; borrower_email: string | null;
+  issued_at: Date; expected_return_at: Date | null;
+}
+async function activeLoanMap(): Promise<Map<string, ActiveLoan>> {
   const pool = await getPool();
   const r = await pool.request().query(`
-    SELECT device_loan_id, imei, borrower_name, issued_at, expected_return_at
+    SELECT device_loan_id, imei, borrower_name, borrower_msisdn, borrower_email, issued_at, expected_return_at
     FROM rms.Device_Loan WHERE status = 'ON_LOAN'`);
-  const m = new Map<string, { device_loan_id: number; borrower_name: string; issued_at: Date; expected_return_at: Date | null }>();
+  const m = new Map<string, ActiveLoan>();
   for (const row of r.recordset) m.set(row.imei, row);
   return m;
 }
@@ -49,7 +53,11 @@ deviceLoanRouter.get('/device-loans/pool', async (req, res) => {
         locationName: d.LOCATIONNAME,
         costPrice: d.COST_PRICE,
         onLoan: Boolean(loan),
-        loan: loan ? { deviceLoanId: loan.device_loan_id, borrowerName: loan.borrower_name, issuedAt: loan.issued_at, expectedReturnAt: loan.expected_return_at } : null,
+        loan: loan ? {
+          deviceLoanId: loan.device_loan_id, borrowerName: loan.borrower_name,
+          borrowerMsisdn: loan.borrower_msisdn, borrowerEmail: loan.borrower_email,
+          issuedAt: loan.issued_at, expectedReturnAt: loan.expected_return_at,
+        } : null,
       };
     })
     .filter((d) => !q || d.imei.toLowerCase().includes(q) || d.productName.toLowerCase().includes(q));
@@ -110,6 +118,33 @@ deviceLoanRouter.get('/device-loans', async (req, res) => {
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
     ORDER BY dl.issued_at DESC`);
   res.json({ items: rows.recordset });
+});
+
+/** GET /device-loans/device/:imei/history — full loan timeline for one device. */
+deviceLoanRouter.get('/device-loans/device/:imei/history', async (req, res) => {
+  const imei = String(req.params.imei).trim();
+  const pool = await getPool();
+  const r = pool.request();
+  r.input('imei', sql.VarChar(20), imei);
+  const rows = await r.query(`
+    SELECT dl.device_loan_id, dl.imei, dl.product_name, dl.item_category,
+           dl.borrower_name, dl.borrower_msisdn, dl.borrower_email, dl.reason, dl.repair_order_id,
+           dl.expected_return_at, dl.issued_at, dl.returned_at, dl.damage_noted, dl.status,
+           ui.full_name AS issued_by_name, ur.full_name AS returned_by_name,
+           DATEDIFF(day, dl.issued_at, ISNULL(dl.returned_at, SYSUTCDATETIME())) AS days_out
+    FROM rms.Device_Loan dl
+    JOIN rms.App_User ui ON ui.app_user_id = dl.issued_by
+    LEFT JOIN rms.App_User ur ON ur.app_user_id = dl.returned_by
+    WHERE dl.imei = @imei
+    ORDER BY dl.issued_at DESC`);
+  res.json({
+    imei,
+    productName: rows.recordset[0]?.product_name ?? null,
+    totalLoans: rows.recordset.length,
+    timesReturned: rows.recordset.filter((x: { status: string }) => x.status === 'RETURNED').length,
+    currentlyOnLoan: rows.recordset.some((x: { status: string }) => x.status === 'ON_LOAN'),
+    items: rows.recordset,
+  });
 });
 
 const GrantSchema = z.object({

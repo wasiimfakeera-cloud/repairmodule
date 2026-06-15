@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertTriangle, Building2, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Pencil,
+  AlertTriangle, Building2, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Download, History, Pencil,
   RefreshCw, Search, Smartphone, Undo2, User, UserPlus,
 } from 'lucide-react';
 import { api, ApiProblem } from '../lib/api';
@@ -16,7 +16,11 @@ import { useAuthStore } from '../lib/auth';
 interface PoolDevice {
   imei: string; productName: string; productCode: string; itemCategory: string; subStatus: string;
   locationName: string; costPrice: number; onLoan: boolean;
-  loan: { deviceLoanId: number; borrowerName: string; issuedAt: string; expectedReturnAt: string | null } | null;
+  loan: { deviceLoanId: number; borrowerName: string; borrowerMsisdn: string | null; borrowerEmail: string | null; issuedAt: string; expectedReturnAt: string | null } | null;
+}
+interface DeviceHistory {
+  imei: string; productName: string | null; totalLoans: number; timesReturned: number; currentlyOnLoan: boolean;
+  items: LoanRow[];
 }
 interface Summary {
   posOk: boolean; eligibleTotal: number; available: number; onLoan: number; returnedTotal: number; overdue: number;
@@ -41,6 +45,21 @@ const up = (s: string | null | undefined) => (s ?? '').toUpperCase();
 const brandOf = (name: string) => ((name || '').trim().split(/\s+/)[0] ?? '').toUpperCase();
 const PAGE = 12;
 
+/** Build + download a CSV (Excel-friendly, UTF-8 BOM). */
+function downloadCsv(filename: string, headers: string[], rows: (string | number | null | undefined)[][]) {
+  const esc = (v: string | number | null | undefined) => {
+    const s = v === null || v === undefined ? '' : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csv = [headers, ...rows].map((r) => r.map(esc).join(',')).join('\r\n');
+  const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
 type Tab = 'available' | 'onloan' | 'history';
 
 export function DeviceLoans() {
@@ -54,6 +73,7 @@ export function DeviceLoans() {
   const [page, setPage] = useState(0);
   const [grantFor, setGrantFor] = useState<PoolDevice | null>(null);
   const [returnFor, setReturnFor] = useState<LoanRow | null>(null);
+  const [historyImei, setHistoryImei] = useState<string | null>(null);
 
   useEffect(() => { setPage(0); }, [q, brand, condition, tab]);
 
@@ -91,6 +111,34 @@ export function DeviceLoans() {
 
   const rows = tab === 'available' ? availFiltered : tab === 'onloan' ? activeFiltered : historyFiltered;
   const pageRows = rows.slice(page * PAGE, page * PAGE + PAGE);
+
+  /** Export the current (filtered) tab to CSV — on-loan rows carry borrower + loan date. */
+  const exportCsv = () => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    if (tab === 'available') {
+      downloadCsv(`device-loans-all-${stamp}.csv`,
+        ['IMEI/Serial', 'Product', 'Category', 'Condition', 'Status', 'Borrower', 'Borrower mobile', 'Borrower email', 'Loan date', 'Expected return'],
+        availFiltered.map((d) => [
+          d.imei, up(d.productName), up(d.itemCategory), up(d.subStatus), d.onLoan ? 'ON LOAN' : 'AVAILABLE',
+          d.loan ? up(d.loan.borrowerName) : '', d.loan?.borrowerMsisdn ?? '', d.loan?.borrowerEmail ?? '',
+          d.loan ? fmt(d.loan.issuedAt) : '', d.loan?.expectedReturnAt ? fmtDate(d.loan.expectedReturnAt) : '',
+        ]));
+    } else if (tab === 'onloan') {
+      downloadCsv(`device-loans-onloan-${stamp}.csv`,
+        ['IMEI/Serial', 'Product', 'Borrower', 'Mobile', 'Email', 'Loan date', 'Expected return', 'Days out', 'Overdue', 'Issued by', 'Reason'],
+        activeFiltered.map((l) => [
+          l.imei, up(l.product_name), up(l.borrower_name), l.borrower_msisdn ?? '', l.borrower_email ?? '',
+          fmt(l.issued_at), l.expected_return_at ? fmtDate(l.expected_return_at) : '', l.days_out, l.overdue ? 'YES' : '', l.issued_by_name, l.reason ?? '',
+        ]));
+    } else {
+      downloadCsv(`device-loans-history-${stamp}.csv`,
+        ['IMEI/Serial', 'Product', 'Borrower', 'Mobile', 'Loan date', 'Return date', 'Duration (days)', 'Damage', 'Issued by', 'Returned by'],
+        historyFiltered.map((l) => [
+          l.imei, up(l.product_name), up(l.borrower_name), l.borrower_msisdn ?? '',
+          fmt(l.issued_at), fmt(l.returned_at), l.days_out, l.damage_noted ? 'YES' : '', l.issued_by_name, l.returned_by_name ?? '',
+        ]));
+    }
+  };
 
   const tabBtn = (t: Tab, label: string, count?: number) => (
     <button key={t} type="button" className="px-4 py-1.5 rounded-full text-sm font-medium inline-flex items-center gap-2"
@@ -161,8 +209,13 @@ export function DeviceLoans() {
         {(q || brand || condition) && (
           <button type="button" className="btn-secondary text-xs" onClick={() => { setQ(''); setBrand(''); setCondition(''); }}>Clear</button>
         )}
-        <div className="ml-auto text-xs" style={{ color: 'var(--ink-400)' }}>
-          {rows.length > 0 ? `Showing ${page * PAGE + 1}–${Math.min((page + 1) * PAGE, rows.length)} of ${rows.length}` : ''}
+        <div className="ml-auto flex items-center gap-3">
+          <span className="text-xs" style={{ color: 'var(--ink-400)' }}>
+            {rows.length > 0 ? `Showing ${page * PAGE + 1}–${Math.min((page + 1) * PAGE, rows.length)} of ${rows.length}` : ''}
+          </span>
+          <button type="button" className="btn-secondary text-sm inline-flex items-center gap-2" disabled={rows.length === 0} onClick={exportCsv}>
+            <Download size={14} /> Export CSV
+          </button>
         </div>
       </div>
 
@@ -172,7 +225,12 @@ export function DeviceLoans() {
           head={['Device', 'IMEI / serial', 'Condition', 'Status', '']}>
           {(pageRows as PoolDevice[]).map((d) => (
             <tr key={d.imei} className="border-t" style={{ borderColor: 'var(--line)' }}>
-              <td className="px-3 py-2"><div className="font-medium">{up(d.productName)}</div><div className="text-xs" style={{ color: 'var(--ink-400)' }}>{up(d.itemCategory)}</div></td>
+              <td className="px-3 py-2">
+                <button type="button" className="font-medium text-left hover:underline inline-flex items-center gap-1" onClick={() => setHistoryImei(d.imei)} title="View loan history">
+                  {up(d.productName)} <History size={12} style={{ color: 'var(--ink-400)' }} />
+                </button>
+                <div className="text-xs" style={{ color: 'var(--ink-400)' }}>{up(d.itemCategory)}</div>
+              </td>
               <td className="px-3 py-2"><MonoId value={d.imei} /></td>
               <td className="px-3 py-2" style={{ color: 'var(--ink-600)' }}>{up(d.subStatus)}</td>
               <td className="px-3 py-2">
@@ -193,7 +251,12 @@ export function DeviceLoans() {
           head={['Device', 'Borrower', 'Issued', 'Expected return', '']}>
           {(pageRows as LoanRow[]).map((l) => (
             <tr key={l.device_loan_id} className="border-t" style={{ borderColor: 'var(--line)' }}>
-              <td className="px-3 py-2"><div className="font-medium">{up(l.product_name)}</div><MonoId value={l.imei} /></td>
+              <td className="px-3 py-2">
+                <button type="button" className="font-medium text-left hover:underline inline-flex items-center gap-1" onClick={() => setHistoryImei(l.imei)} title="View loan history">
+                  {up(l.product_name)} <History size={12} style={{ color: 'var(--ink-400)' }} />
+                </button>
+                <div><MonoId value={l.imei} /></div>
+              </td>
               <td className="px-3 py-2">{up(l.borrower_name)}{l.borrower_msisdn ? <span className="mono text-xs ml-1" style={{ color: 'var(--ink-400)' }}>{l.borrower_msisdn}</span> : null}</td>
               <td className="px-3 py-2" style={{ color: 'var(--ink-600)' }}>{fmt(l.issued_at)} · {l.days_out}d</td>
               <td className="px-3 py-2">{l.expected_return_at ? fmtDate(l.expected_return_at) : '—'}{l.overdue ? <span className="ml-2 px-2 py-0.5 rounded-full text-xs font-bold" style={{ background: 'var(--sla-red-bg)', color: 'var(--emtel-red-text)' }}>OVERDUE</span> : null}</td>
@@ -208,7 +271,12 @@ export function DeviceLoans() {
           head={['Device', 'Borrower', 'Issued', 'Returned', 'Duration']}>
           {(pageRows as LoanRow[]).map((l) => (
             <tr key={l.device_loan_id} className="border-t" style={{ borderColor: 'var(--line)' }}>
-              <td className="px-3 py-2"><div className="font-medium">{up(l.product_name)}</div><MonoId value={l.imei} /></td>
+              <td className="px-3 py-2">
+                <button type="button" className="font-medium text-left hover:underline inline-flex items-center gap-1" onClick={() => setHistoryImei(l.imei)} title="View loan history">
+                  {up(l.product_name)} <History size={12} style={{ color: 'var(--ink-400)' }} />
+                </button>
+                <div><MonoId value={l.imei} /></div>
+              </td>
               <td className="px-3 py-2">{up(l.borrower_name)}</td>
               <td className="px-3 py-2" style={{ color: 'var(--ink-600)' }}>{fmt(l.issued_at)}</td>
               <td className="px-3 py-2" style={{ color: 'var(--ink-600)' }}>{fmt(l.returned_at)}{l.damage_noted ? <span className="ml-2 px-2 py-0.5 rounded-full text-xs font-bold" style={{ background: 'var(--sla-red-bg)', color: 'var(--emtel-red-text)' }}>DAMAGE</span> : null}</td>
@@ -229,7 +297,64 @@ export function DeviceLoans() {
 
       {grantFor && <GrantModal device={grantFor} onClose={() => setGrantFor(null)} onDone={() => { setGrantFor(null); refreshAll(); }} />}
       {returnFor && <ReturnModal loan={returnFor} onClose={() => setReturnFor(null)} onDone={() => { setReturnFor(null); refreshAll(); }} />}
+      {historyImei && <DeviceHistoryModal imei={historyImei} onClose={() => setHistoryImei(null)} />}
     </div>
+  );
+}
+
+/** Per-device loan timeline — loaned / returned / re-loaned / re-returned … */
+function DeviceHistoryModal({ imei, onClose }: { imei: string; onClose: () => void }) {
+  const h = useQuery({ queryKey: ['dl-device-history', imei], queryFn: () => api<DeviceHistory>(`/api/v1/device-loans/device/${encodeURIComponent(imei)}/history`) });
+  const d = h.data;
+  return (
+    <ModalShell title="Device loan history" onClose={onClose}>
+      <div className="rounded-lg p-3 text-sm" style={{ background: 'var(--surface-2)' }}>
+        <div className="font-semibold">{up(d?.productName) || 'Device'}</div>
+        <div style={{ color: 'var(--ink-600)' }}>IMEI <MonoId value={imei} /></div>
+        {d && (
+          <div className="flex gap-4 mt-2 text-xs" style={{ color: 'var(--ink-600)' }}>
+            <span><b style={{ color: 'var(--ink-900)' }}>{d.totalLoans}</b> total loans</span>
+            <span><b style={{ color: 'var(--ink-900)' }}>{d.timesReturned}</b> returned</span>
+            <span style={{ color: d.currentlyOnLoan ? 'var(--wf-oow)' : 'var(--sla-good)' }}>{d.currentlyOnLoan ? 'Currently ON LOAN' : 'Currently available'}</span>
+          </div>
+        )}
+      </div>
+      {h.isLoading && <SkeletonRows rows={3} />}
+      {d && d.items.length === 0 && <EmptyState title="No loan history for this device" hint="It has never been loaned out." />}
+      {d && d.items.length > 0 && (
+        <div className="flex flex-col gap-3 max-h-[55vh] overflow-auto pr-1">
+          {d.items.map((l, i) => {
+            const onLoan = l.status === 'ON_LOAN';
+            const accent = onLoan ? 'var(--wf-oow)' : 'var(--sla-good)';
+            return (
+              <div key={l.device_loan_id} className="flex gap-3">
+                <div className="flex flex-col items-center pt-1">
+                  <div className="w-3 h-3 rounded-full" style={{ background: accent }} />
+                  {i < d.items.length - 1 && <div className="w-px flex-1 mt-1" style={{ background: 'var(--line)' }} />}
+                </div>
+                <div className="pb-2 flex-1 text-sm">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold">{up(l.borrower_name)}</span>
+                    {l.borrower_msisdn && <span className="mono text-xs" style={{ color: 'var(--ink-400)' }}>{l.borrower_msisdn}</span>}
+                    <span className="px-1.5 py-0.5 rounded text-[11px] font-bold" style={{ background: onLoan ? 'var(--wf-oow-tint)' : 'var(--wf-warranty-tint)', color: accent }}>
+                      {onLoan ? 'ON LOAN' : 'RETURNED'}
+                    </span>
+                    {l.damage_noted ? <span className="px-1.5 py-0.5 rounded text-[11px] font-bold" style={{ background: 'var(--sla-red-bg)', color: 'var(--emtel-red-text)' }}>DAMAGE</span> : null}
+                  </div>
+                  <div style={{ color: 'var(--ink-600)' }}>
+                    {fmt(l.issued_at)} → {l.returned_at ? fmt(l.returned_at) : 'now'} · {l.days_out} day(s)
+                  </div>
+                  <div className="text-xs" style={{ color: 'var(--ink-400)' }}>
+                    Issued by {l.issued_by_name}{l.returned_by_name ? ` · returned to ${l.returned_by_name}` : ''}{l.reason ? ` · ${l.reason}` : ''}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <div className="flex justify-end"><button type="button" className="btn-secondary" onClick={onClose}>Close</button></div>
+    </ModalShell>
   );
 }
 
