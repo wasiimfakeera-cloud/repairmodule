@@ -45,8 +45,11 @@ export async function loadRoForDraft(id: number): Promise<RoDraftInfo | null> {
   return (res.recordset[0] as RoDraftInfo) ?? null;
 }
 
-/** Key steps offered in the composer's intent dropdown (label + the status it represents). */
-export const KEY_STEPS: { intent: RoStatus; label: string }[] = [
+/** A composer intent is a workflow status, or a special non-status intent. */
+export type DraftIntent = RoStatus | 'SC_QUOTATION';
+
+/** Key steps offered in the composer's intent dropdown (label + the intent it represents). */
+export const KEY_STEPS: { intent: DraftIntent; label: string }[] = [
   { intent: 'REPAIR_CAPTURED', label: 'Repair request logged' },
   { intent: 'DISPATCHED_TO_HO', label: 'Dispatched to head office' },
   { intent: 'HO_RECEIVED', label: 'Received at head office' },
@@ -54,6 +57,7 @@ export const KEY_STEPS: { intent: RoStatus; label: string }[] = [
   { intent: 'UNDER_REPAIR', label: 'Being repaired in-house' },
   { intent: 'REFERRED_TO_SC', label: 'Referred to service centre' },
   { intent: 'AT_SERVICE_CENTER', label: 'At service centre' },
+  { intent: 'SC_QUOTATION', label: 'Service centre quotation (attach & email)' },
   { intent: 'QUOTE_SENT', label: 'Quote ready for approval' },
   { intent: 'REPAIRED', label: 'Repaired' },
   { intent: 'EXCHANGE_COMPLETED', label: 'Device replaced (exchange)' },
@@ -63,6 +67,9 @@ export const KEY_STEPS: { intent: RoStatus; label: string }[] = [
   { intent: 'REPAIR_CLOSED', label: 'Repair closed' },
 ];
 
+/** All valid composer intents (statuses + special intents). */
+export const SPECIAL_INTENTS = ['SC_QUOTATION'] as const;
+
 export interface Draft {
   sms: string;
   emailSubject: string;
@@ -70,7 +77,7 @@ export interface Draft {
 }
 
 /** Build SMS + email draft text for a given step from RO data. Pure + deterministic. */
-export function buildDraft(intent: RoStatus, ro: RoDraftInfo): Draft {
+export function buildDraft(intent: DraftIntent, ro: RoDraftInfo): Draft {
   // address the repair contact person where one was captured, else the account holder
   const name = ro.contact_name ?? ro.full_name;
   const device = `${ro.brand} ${ro.model}`;
@@ -83,6 +90,13 @@ export function buildDraft(intent: RoStatus, ro: RoDraftInfo): Draft {
   let lead: string;
 
   switch (intent) {
+    case 'SC_QUOTATION':
+      sms = `Dear ${name}, a repair quotation for your ${device} (${refLine}) from ${centre} is ready — please check your email. Payment is made directly to the service centre. ${sign}`;
+      subject = `Repair quotation for your ${device} (${ro.ro_number})`;
+      lead = `Please find attached the repair quotation for your ${device} from ${centre}.\n\n` +
+        `Should you wish to proceed, kindly note that payment is to be made **directly to ${centre}** — not to Emtel. ` +
+        `Once the service centre confirms your payment, the repair will proceed and we will keep you updated until your device is ready for collection at our head office.`;
+      break;
     case 'REPAIR_CAPTURED':
       sms = `Dear ${name}, your repair request (${refLine}) for your ${device} has been logged at ${ro.store_name}. We will keep you updated. ${sign}`;
       subject = `Repair request ${ro.ro_number} logged`;

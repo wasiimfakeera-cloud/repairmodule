@@ -5,22 +5,21 @@ import { createHash } from 'node:crypto';
 import { requireRole } from '../../middleware/auth.js';
 import { ApiError } from '../../middleware/error.js';
 import { getPool, sql } from '../../db/pool.js';
-import { getNotifyAdapter } from '../../adapters/index.js';
+import { getNotifyAdapter, getDmsAdapter } from '../../adapters/index.js';
 import { logger } from '../../logger.js';
 import { maskMsisdn, RO_STATUSES } from '@rms/shared';
-import type { RoStatus } from '@rms/shared';
-import { buildDraft, KEY_STEPS, loadRoForDraft } from './draft.js';
+import { buildDraft, KEY_STEPS, SPECIAL_INTENTS, loadRoForDraft, type DraftIntent } from './draft.js';
 
 export const notificationRouter = Router();
+
+const VALID_INTENTS = new Set<string>([...RO_STATUSES, ...SPECIAL_INTENTS]);
 
 // ── On-demand composer: generate an editable draft for a key step ──
 notificationRouter.get('/repair-orders/:id/notification-draft', async (req, res) => {
   const ro = await loadRoForDraft(Number(req.params.id));
   if (!ro) throw new ApiError(404, 'RO_NOT_FOUND', 'Repair order not found');
   const intentParam = String(req.query.intent ?? ro.status);
-  const intent = (RO_STATUSES as readonly string[]).includes(intentParam)
-    ? (intentParam as RoStatus)
-    : ro.status;
+  const intent = (VALID_INTENTS.has(intentParam) ? intentParam : ro.status) as DraftIntent;
   res.json({
     intent,
     keySteps: KEY_STEPS,
@@ -32,6 +31,13 @@ notificationRouter.get('/repair-orders/:id/notification-draft', async (req, res)
   });
 });
 
+const AttachmentSchema = z.object({
+  filename: z.string().min(1).max(200),
+  mimeType: z.string().min(1).max(120),
+  contentBase64: z.string().min(1), // base64, no data: prefix
+});
+const MAX_ATTACH_BYTES = 8 * 1024 * 1024; // 8 MB total
+
 const SendSchema = z
   .object({
     channels: z.array(z.enum(['SMS', 'EMAIL'])).min(1),
@@ -39,6 +45,7 @@ const SendSchema = z
     smsBody: z.string().max(640).optional(),
     emailSubject: z.string().max(200).optional(),
     emailBody: z.string().max(4000).optional(),
+    attachments: z.array(AttachmentSchema).max(5).optional(),
   })
   .refine((v) => !v.channels.includes('SMS') || (v.smsBody && v.smsBody.trim().length > 0), {
     message: 'smsBody required when SMS selected',
@@ -62,13 +69,39 @@ notificationRouter.post(
     const pool = await getPool();
     const results: { channel: string; status: string; recipient: string | null }[] = [];
 
+    // Save any attachments once (to DMS + Document_Metadata) — emailed as the quotation, etc.
+    const emailAttachments: { filename: string; mimeType: string; dmsRef: string }[] = [];
+    if (input.attachments?.length && input.channels.includes('EMAIL')) {
+      let totalBytes = 0;
+      const dms = getDmsAdapter();
+      for (const a of input.attachments) {
+        const content = Buffer.from(a.contentBase64, 'base64');
+        totalBytes += content.length;
+        if (totalBytes > MAX_ATTACH_BYTES) throw new ApiError(400, 'VALIDATION_FAILED', 'Attachments exceed 8 MB total');
+        const { dmsRef } = await dms.uploadDocument({ fileName: a.filename, mimeType: a.mimeType, content });
+        emailAttachments.push({ filename: a.filename, mimeType: a.mimeType, dmsRef });
+        const doc = pool.request();
+        doc.input('ro', sql.BigInt, ro.repair_order_id);
+        doc.input('ref', sql.VarChar(120), dmsRef);
+        doc.input('type', sql.VarChar(30), 'SC_QUOTE');
+        doc.input('name', sql.NVarChar(255), a.filename);
+        doc.input('mime', sql.VarChar(80), a.mimeType);
+        doc.input('by', sql.BigInt, req.user!.userId);
+        await doc.query(`
+          INSERT INTO rms.Document_Metadata (repair_order_id, dms_ref, doc_type, file_name, mime_type, uploaded_by)
+          VALUES (@ro, @ref, @type, @name, @mime, @by)`);
+      }
+    }
+    const attachNote = emailAttachments.length ? `\n\n[Attachments: ${emailAttachments.map((a) => a.filename).join(', ')}]` : '';
+
     for (const channel of input.channels) {
       const recipient = channel === 'SMS' ? (ro.contact_msisdn ?? ro.msisdn) : (ro.contact_email ?? ro.email);
       if (!recipient) {
         results.push({ channel, status: 'NO_RECIPIENT', recipient: null });
         continue;
       }
-      const body = channel === 'SMS' ? input.smsBody! : input.emailBody!;
+      const baseBody = channel === 'SMS' ? input.smsBody! : input.emailBody!;
+      const body = channel === 'EMAIL' ? baseBody + attachNote : baseBody;
       let status: 'SENT' | 'FAILED' = 'SENT';
       let gatewayMsgId: string | null = null;
       let errorDetail: string | null = null;
@@ -76,7 +109,7 @@ notificationRouter.post(
         const result =
           channel === 'SMS'
             ? await notify.sendSMS({ to: recipient, body })
-            : await notify.sendEmail({ to: recipient, cc: cc ?? undefined, subject: input.emailSubject ?? '', body });
+            : await notify.sendEmail({ to: recipient, cc: cc ?? undefined, subject: input.emailSubject ?? '', body: baseBody, attachments: emailAttachments });
         gatewayMsgId = result.gatewayMsgId;
       } catch (err) {
         status = 'FAILED';
@@ -102,7 +135,7 @@ notificationRouter.post(
       const audit = pool.request();
       audit.input('actor', sql.BigInt, req.user!.userId);
       audit.input('entity', sql.BigInt, ro.repair_order_id);
-      audit.input('after', sql.NVarChar(sql.MAX), JSON.stringify({ channel, intent: input.intent ?? ro.status, status }));
+      audit.input('after', sql.NVarChar(sql.MAX), JSON.stringify({ channel, intent: input.intent ?? ro.status, status, attachments: channel === 'EMAIL' ? emailAttachments.map((a) => a.filename) : [] }));
       await audit.query(`
         INSERT INTO rms.Audit_Event (actor_user_id, action, entity_type, entity_id, after_json)
         VALUES (@actor, 'MANUAL_NOTIFICATION', 'Repair_Order', @entity, @after)`);

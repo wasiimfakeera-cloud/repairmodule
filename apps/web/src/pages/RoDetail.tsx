@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Send } from 'lucide-react';
+import { Paperclip, Send, X } from 'lucide-react';
 import { api, ApiProblem } from '../lib/api';
 import { JourneyRail } from '../components/JourneyRail';
 import type { HistoryEntry } from '../components/JourneyRail';
@@ -758,14 +758,20 @@ interface DraftResponse {
 }
 
 /** Notification composer — pick step + channel(s), edit the auto-draft, send. */
+interface Attachment { filename: string; mimeType: string; contentBase64: string; size: number }
+
 function NotifyModal({ roId, onClose, onSent }: { roId: string; onClose: () => void; onSent: () => void }) {
-  const [intent, setIntent] = useState<RoStatus | ''>('');
+  const [intent, setIntent] = useState<string>('');
   const [channels, setChannels] = useState<('SMS' | 'EMAIL')[]>([]);
   const [smsBody, setSmsBody] = useState('');
   const [emailSubject, setEmailSubject] = useState('');
   const [emailBody, setEmailBody] = useState('');
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [edited, setEdited] = useState(false);
   const [error, setError] = useState('');
+
+  const readFileB64 = (file: File): Promise<string> =>
+    new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1] ?? ''); r.readAsDataURL(file); });
 
   const { data, isLoading } = useQuery({
     queryKey: ['notif-draft', roId, intent],
@@ -792,7 +798,12 @@ function NotifyModal({ roId, onClose, onSent }: { roId: string; onClose: () => v
       api<{ results: { channel: string; status: string }[] }>(`/api/v1/repair-orders/${roId}/send-notification`, {
         method: 'POST',
         idempotencyKey: crypto.randomUUID(),
-        body: { channels, intent, smsBody, emailSubject, emailBody },
+        body: {
+          channels, intent, smsBody, emailSubject, emailBody,
+          attachments: channels.includes('EMAIL') && attachments.length
+            ? attachments.map(({ filename, mimeType, contentBase64 }) => ({ filename, mimeType, contentBase64 }))
+            : undefined,
+        },
       }),
     onSuccess: (r) => {
       const failed = r.results.filter((x) => x.status !== 'SENT');
@@ -825,7 +836,7 @@ function NotifyModal({ roId, onClose, onSent }: { roId: string; onClose: () => v
           ) : (
             <select
               value={intent || data?.intent || ''}
-              onChange={(e) => { setIntent(e.target.value as RoStatus); setEdited(false); }}
+              onChange={(e) => { setIntent(e.target.value); setEdited(false); }}
             >
               {data?.keySteps.map((s) => (
                 <option key={s.intent} value={s.intent}>{s.label}</option>
@@ -878,6 +889,35 @@ function NotifyModal({ roId, onClose, onSent }: { roId: string; onClose: () => v
               Email body
               <textarea rows={7} value={emailBody} onChange={(e) => { setEmailBody(e.target.value); setEdited(true); }} />
             </label>
+            {/* Attachments — e.g. the service-centre quotation PDF */}
+            <div className="text-sm font-medium">
+              Attachments <span style={{ color: 'var(--ink-400)' }}>(e.g. service-centre quotation — PDF / image, ≤ 8 MB total)</span>
+              <div className="mt-1 flex flex-col gap-2">
+                {attachments.map((a, i) => (
+                  <div key={i} className="flex items-center gap-2 text-sm px-3 py-1.5 rounded-lg" style={{ background: 'var(--surface-2)' }}>
+                    <Paperclip size={14} style={{ color: 'var(--ink-400)' }} />
+                    <span className="flex-1 truncate">{a.filename}</span>
+                    <span className="text-xs" style={{ color: 'var(--ink-400)' }}>{(a.size / 1024).toFixed(0)} KB</span>
+                    <button type="button" onClick={() => setAttachments((cur) => cur.filter((_, idx) => idx !== i))}><X size={14} /></button>
+                  </div>
+                ))}
+                <label className="btn-secondary text-sm inline-flex items-center gap-2 self-start cursor-pointer">
+                  <Paperclip size={14} /> Add attachment
+                  <input
+                    type="file"
+                    className="hidden"
+                    accept="application/pdf,image/*"
+                    multiple
+                    onChange={async (e) => {
+                      const files = Array.from(e.target.files ?? []);
+                      const items = await Promise.all(files.map(async (f) => ({ filename: f.name, mimeType: f.type || 'application/octet-stream', contentBase64: await readFileB64(f), size: f.size })));
+                      setAttachments((cur) => [...cur, ...items].slice(0, 5));
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
           </>
         )}
 

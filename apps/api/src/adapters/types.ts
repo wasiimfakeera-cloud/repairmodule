@@ -43,7 +43,14 @@ export interface DmsAdapter {
   getDocumentLink(dmsRef: string): Promise<string>;
 }
 
+export interface EmailAttachment {
+  filename: string;
+  mimeType: string;
+  /** DMS reference where the binary is stored (live adapter fetches it to attach). */
+  dmsRef?: string;
+}
+
 export interface NotifyAdapter {
   sendSMS(args: { to: string; body: string }): Promise<{ gatewayMsgId: string }>;
-  sendEmail(args: { to: string; cc?: string; subject: string; body: string }): Promise<{ gatewayMsgId: string }>;
+  sendEmail(args: { to: string; cc?: string; subject: string; body: string; attachments?: EmailAttachment[] }): Promise<{ gatewayMsgId: string }>;
 }

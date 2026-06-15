@@ -3,7 +3,7 @@
  * Polls undispatched events (READPAST to skip locked rows), publishes to
  * in-process consumers, marks dispatched. At-least-once; consumers idempotent.
  */
-import { getPool, sql } from '../db/pool.js';
+import { getPool } from '../db/pool.js';
 import { logger } from '../logger.js';
 import { config } from '../config.js';
 import { handleNotificationEvent } from '../modules/notification/consumer.js';
@@ -35,10 +35,15 @@ const consumers: Consumer[] = [
 
 export async function drainOutboxOnce(): Promise<number> {
   const pool = await getPool();
+  // Atomically CLAIM up to 20 undispatched events in a single statement: stamp
+  // dispatched_at and OUTPUT the claimed rows. This makes claiming exclusive even
+  // if more than one worker/process polls concurrently — each event is handled
+  // exactly once, eliminating duplicate notifications (READPAST skips locked rows).
   const res = await pool.request().query(`
-    SELECT TOP 20 event_id, event_uuid, event_type, payload_json
-    FROM rms.Event_Outbox WITH (READPAST, UPDLOCK, ROWLOCK)
-    WHERE dispatched_at IS NULL ORDER BY event_id ASC`);
+    UPDATE TOP (20) rms.Event_Outbox WITH (READPAST)
+      SET dispatched_at = SYSUTCDATETIME()
+      OUTPUT INSERTED.event_id, INSERTED.event_uuid, INSERTED.event_type, INSERTED.payload_json
+    WHERE dispatched_at IS NULL`);
   const rows = res.recordset as OutboxRow[];
   for (const row of rows) {
     const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
@@ -49,9 +54,6 @@ export async function drainOutboxOnce(): Promise<number> {
         logger.error({ err, eventId: row.event_id, type: row.event_type }, 'outbox consumer failed');
       }
     }
-    const upd = pool.request();
-    upd.input('id', sql.BigInt, row.event_id);
-    await upd.query('UPDATE rms.Event_Outbox SET dispatched_at = SYSUTCDATETIME() WHERE event_id = @id');
   }
   return rows.length;
 }
