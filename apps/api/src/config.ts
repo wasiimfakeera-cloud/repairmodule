@@ -65,7 +65,7 @@ export const config = {
   crm: {
     url: env('CRM_URL', 'http://10.80.1.24:8080/services/BcServices'),
     login: env('CRM_LOGIN', 'selfcareCDRQry'),
-    password: env('CRM_PASSWORD', 'wDJL73uU73B74uFnrgl2HWhZ5NChvSUciNbcbsHD6T4tGGTL'),
+    password: process.env.CRM_PASSWORD ?? '', // from .env (git-ignored) — never hardcode
     beid: env('CRM_BEID', '101'),
     remoteIp: env('CRM_REMOTE_IP', '10.80.3.201'),
     timeoutMs: Number(env('CRM_TIMEOUT_MS', '12000')),
