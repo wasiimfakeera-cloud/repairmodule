@@ -1,10 +1,10 @@
 /** App shell — UIUX §4: red brand bar with curve device, icon nav, global search (`/`), shortcuts. */
 import { useEffect, useRef, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   BarChart3, ClipboardList, LayoutDashboard, LogOut, PlusCircle, Search as SearchIcon,
-  Settings, ShieldCheck, Smartphone, Warehouse as WarehouseIcon, Wrench,
+  Settings, ShieldCheck, Smartphone, Wrench,
 } from 'lucide-react';
 import { useAuthStore } from '../lib/auth';
 import { api } from '../lib/api';
@@ -88,6 +88,7 @@ function GlobalSearch() {
 export function Shell() {
   const { user, logout } = useAuthStore();
   const navigate = useNavigate();
+  const location = useLocation();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -99,35 +100,34 @@ export function Shell() {
   }, [navigate]);
 
   const canCreate = user?.roles.some((r) => r === 'STORE_AGENT' || r === 'CX_AGENT' || r === 'ADMIN');
-
-  const navItem = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium ${isActive ? 'bg-[var(--emtel-red-tint)] text-[var(--emtel-red-text)]' : 'hover:bg-[var(--surface-2)]'}`;
+  const navItem = ({ isActive }: { isActive: boolean }) => `nav-link ${isActive ? 'active' : ''}`;
 
   return (
     <div className="min-h-screen flex flex-col">
       {/* Brand bar — Emtel Red with white curve device (sanctioned placement 1 of 3) */}
-      <header className="relative flex items-center gap-6 px-5 h-12 text-white" style={{ background: 'var(--emtel-red)' }}>
-        <svg className="absolute right-0 top-0 h-full" viewBox="0 0 80 48" aria-hidden="true">
-          <path d="M80 0 C 40 0, 20 16, 0 48 L 80 48 Z" fill="rgba(255,255,255,0.12)" />
+      <header
+        className="sticky top-0 z-30 relative flex items-center gap-6 px-6 h-14 text-white overflow-hidden"
+        style={{ background: 'linear-gradient(100deg, var(--emtel-red-deep), var(--emtel-red) 55%, var(--emtel-red-deep))', boxShadow: '0 1px 0 rgb(0 0 0 / .08), 0 8px 24px rgb(255 0 0 / .15)' }}
+      >
+        <svg className="absolute right-0 top-0 h-full pointer-events-none" viewBox="0 0 120 56" aria-hidden="true" preserveAspectRatio="none">
+          <path d="M120 0 C 70 0, 44 18, 0 56 L 120 56 Z" fill="rgba(255,255,255,0.10)" />
+          <path d="M120 0 C 84 0, 58 22, 18 56 L 120 56 Z" fill="rgba(255,255,255,0.06)" />
         </svg>
-        <div className="font-bold tracking-tight text-lg">emtel <span className="font-normal opacity-90">RMS</span></div>
+        <div className="font-bold tracking-tight text-xl z-10">emtel <span className="font-normal opacity-80 text-base">RMS</span></div>
         <GlobalSearch />
         <div className="ml-auto flex items-center gap-4 text-sm z-10">
-          <span className="px-2 py-0.5 rounded-full bg-white/20 text-xs font-semibold">MOCK</span>
-          <span>{user?.fullName} · {user?.roles.map((r) => ROLE_LABELS[r]).join(', ')}</span>
-          <button type="button" title="Sign out" onClick={logout}><LogOut size={16} /></button>
+          <span className="px-2.5 py-0.5 rounded-full bg-white/20 text-xs font-semibold tracking-wide">MOCK</span>
+          <span className="opacity-95">{user?.fullName} · {user?.roles.map((r) => ROLE_LABELS[r]).join(', ')}</span>
+          <button type="button" title="Sign out" className="p-1.5 rounded-lg hover:bg-white/15 transition-colors" onClick={logout}><LogOut size={16} /></button>
         </div>
       </header>
 
       <div className="flex flex-1">
-        <nav className="w-52 p-3 flex flex-col gap-1 border-r" style={{ borderColor: 'var(--line)', background: 'var(--surface-1)' }}>
+        <nav className="w-56 p-3 flex flex-col gap-1 border-r glass" style={{ borderColor: 'var(--line)' }}>
           <NavLink to="/" end className={navItem}><LayoutDashboard size={17} /> Dashboard</NavLink>
           <NavLink to="/queue" className={navItem}><ClipboardList size={17} /> Work queue</NavLink>
           {canCreate && <NavLink to="/repairs/new" className={navItem}><PlusCircle size={17} /> Create repair</NavLink>}
           <NavLink to="/loans" className={navItem}><Smartphone size={17} /> Loans</NavLink>
-          {user?.roles.some((r) => ['WAREHOUSE_MANAGER', 'STORE_AGENT', 'REPAIR_CENTER_STAFF', 'ADMIN', 'AUDITOR'].includes(r)) && (
-            <NavLink to="/warehouse" className={navItem}><WarehouseIcon size={17} /> Warehouse</NavLink>
-          )}
           <NavLink to="/reports" className={navItem}><BarChart3 size={17} /> Reports</NavLink>
           {user?.roles.some((r) => r === 'ADMIN') && (
             <NavLink to="/admin" className={navItem}><Settings size={17} /> Admin</NavLink>
@@ -140,8 +140,10 @@ export function Shell() {
             Shortcuts: <span className="mono">/</span> search · <span className="mono">c</span> new repair
           </div>
         </nav>
-        <main className="flex-1 p-5 overflow-auto">
-          <Outlet />
+        <main className="flex-1 p-6 overflow-auto" style={{ background: 'var(--surface-0)' }}>
+          <div key={location.pathname} className="page-enter">
+            <Outlet />
+          </div>
         </main>
       </div>
     </div>

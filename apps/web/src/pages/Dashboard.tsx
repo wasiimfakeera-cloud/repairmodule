@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
@@ -9,6 +10,28 @@ interface Summary {
   kpis: { open_count: number; amber_count: number; red_count: number; avg_repair_days: number | null };
   funnel: { status: string; n: number }[];
   aging: { bucket: string; n: number }[];
+}
+
+/** Count-up animation for KPI numbers (Apple-style). Falls back to instant if reduced motion. */
+function CountUp({ value }: { value: number | string }) {
+  const target = typeof value === 'number' ? value : NaN;
+  const [n, setN] = useState(Number.isNaN(target) ? 0 : 0);
+  const raf = useRef(0);
+  useEffect(() => {
+    if (Number.isNaN(target)) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { setN(target); return; }
+    const start = performance.now();
+    const dur = 700;
+    const tick = (t: number) => {
+      const p = Math.min(1, (t - start) / dur);
+      const eased = 1 - Math.pow(1 - p, 3);
+      setN(Math.round(target * eased));
+      if (p < 1) raf.current = requestAnimationFrame(tick);
+    };
+    raf.current = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf.current);
+  }, [target]);
+  return <>{Number.isNaN(target) ? value : n}</>;
 }
 
 export function Dashboard() {
@@ -32,18 +55,28 @@ export function Dashboard() {
   const maxFunnel = Math.max(1, ...data.funnel.map((f) => f.n));
 
   return (
-    <div className="flex flex-col gap-5">
-      <h1 className="text-xl font-bold">Repair dashboard</h1>
+    <div className="flex flex-col gap-6">
+      <div className="anim-fade-up">
+        <h1 className="text-3xl font-bold tracking-tight">Repair dashboard</h1>
+        <p className="text-sm" style={{ color: 'var(--ink-600)' }}>Live across the service pipeline — updated every 60 seconds.</p>
+      </div>
       <div className="grid grid-cols-4 gap-4">
-        {tiles.map((t) => (
-          <button key={t.label} type="button" className="card p-5 text-left hover:shadow-md" onClick={() => navigate(t.to)}>
-            <div className="text-4xl font-bold" style={{ color: t.color }}>{t.value}</div>
-            <div className="text-sm mt-1" style={{ color: 'var(--ink-600)' }}>{t.label}</div>
+        {tiles.map((t, i) => (
+          <button
+            key={t.label}
+            type="button"
+            className={`card card-hover p-6 text-left anim-fade-up d${i + 1}`}
+            onClick={() => navigate(t.to)}
+          >
+            <div className="text-5xl font-bold tracking-tight" style={{ color: t.color }}>
+              <CountUp value={t.value} />
+            </div>
+            <div className="text-sm mt-2" style={{ color: 'var(--ink-600)' }}>{t.label}</div>
           </button>
         ))}
       </div>
 
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-2 gap-4 anim-fade-up d4">
         <div className="card p-5">
           <h2 className="font-semibold mb-3">Live status funnel</h2>
           <div className="flex flex-col gap-2">

@@ -6,7 +6,13 @@ body {
   background: var(--surface-0);
   color: var(--ink-900);
   font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
+
+/* Display headings — large, tight, Apple-like */
+h1 { letter-spacing: -0.02em; }
+h2 { letter-spacing: -0.01em; }
 
 .mono { font-family: var(--font-mono); font-size: 0.92em; }
 
@@ -15,57 +21,125 @@ body {
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-1);
   border: 1px solid var(--line);
+  transition: transform var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
 }
+/* Lift on hover for interactive cards */
+.card-hover:hover { transform: translateY(-4px); box-shadow: var(--shadow-2); }
 
 .btn-primary {
   background: var(--emtel-red);
   color: #fff;
-  border-radius: 8px;
-  padding: 8px 16px;
+  border-radius: var(--radius-btn);
+  padding: 9px 18px;
   font-weight: 600;
+  transition: background var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
 }
-.btn-primary:hover { background: var(--emtel-red-deep); }
-.btn-primary:disabled { background: var(--ink-400); cursor: not-allowed; }
+.btn-primary:hover:not(:disabled) { background: var(--emtel-red-deep); transform: translateY(-1px); box-shadow: var(--shadow-red); }
+.btn-primary:active:not(:disabled) { transform: translateY(0) scale(0.98); }
+.btn-primary:disabled { background: var(--ink-400); cursor: not-allowed; opacity: 0.7; }
 
 .btn-secondary {
   background: var(--surface-1);
   color: var(--ink-900);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 8px 16px;
+  border-radius: var(--radius-btn);
+  padding: 9px 18px;
   font-weight: 500;
+  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
 }
-.btn-secondary:hover { background: var(--surface-2); }
+.btn-secondary:hover:not(:disabled) { background: var(--surface-2); border-color: var(--ink-400); transform: translateY(-1px); }
+.btn-secondary:active:not(:disabled) { transform: scale(0.98); }
 
-:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 4px; }
+:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 6px; }
 
 input, select, textarea {
   background: var(--surface-1);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 7px 10px;
+  border-radius: var(--radius-btn);
+  padding: 8px 11px;
   font-size: 14px;
   width: 100%;
+  transition: border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+}
+input:focus, select:focus, textarea:focus {
+  border-color: var(--emtel-red);
+  box-shadow: 0 0 0 3px rgb(255 0 0 / .12);
+  outline: none;
 }
 
-@keyframes rail-shimmer {
-  0% { opacity: 0.65; } 50% { opacity: 1; } 100% { opacity: 0.65; }
+/* Frosted glass surface (nav bars, overlays) */
+.glass {
+  background: color-mix(in srgb, var(--surface-1) 72%, transparent);
+  -webkit-backdrop-filter: var(--blur-glass);
+  backdrop-filter: var(--blur-glass);
 }
-@keyframes rail-pulse {
-  0% { opacity: 0.8; } 50% { opacity: 1; } 100% { opacity: 0.8; }
+
+/* ── Entrance motion: "Feel Free" fluid reveals ───────────── */
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(16px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes scale-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to   { opacity: 1; transform: scale(1); }
+}
+@keyframes float-slow {
+  0% { transform: translate(0, 0) rotate(0deg); }
+  50% { transform: translate(2%, -3%) rotate(2deg); }
+  100% { transform: translate(0, 0) rotate(0deg); }
+}
+@keyframes aurora {
+  0%   { transform: translate(-8%, -6%) scale(1); }
+  33%  { transform: translate(6%, 4%) scale(1.15); }
+  66%  { transform: translate(-4%, 8%) scale(1.05); }
+  100% { transform: translate(-8%, -6%) scale(1); }
+}
+
+.anim-fade-up { animation: fade-up var(--dur-3) var(--ease-out) both; }
+.anim-fade-in { animation: fade-in var(--dur-3) var(--ease-out) both; }
+.anim-scale-in { animation: scale-in var(--dur-2) var(--ease-spring) both; }
+
+/* Stagger helpers */
+.d1 { animation-delay: 60ms; }
+.d2 { animation-delay: 120ms; }
+.d3 { animation-delay: 180ms; }
+.d4 { animation-delay: 240ms; }
+.d5 { animation-delay: 300ms; }
+.d6 { animation-delay: 360ms; }
+
+/* Page wrapper: every routed page fades up on mount */
+.page-enter { animation: fade-up var(--dur-3) var(--ease-out) both; }
+
+/* Animated active nav indicator */
+.nav-link {
+  position: relative;
+  display: flex; align-items: center; gap: 0.7rem;
+  padding: 9px 12px; border-radius: 12px;
+  font-size: 14px; font-weight: 500; color: var(--ink-600);
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
+}
+.nav-link:hover { background: var(--surface-2); color: var(--ink-900); transform: translateX(2px); }
+.nav-link.active { background: var(--emtel-red-tint); color: var(--emtel-red-text); font-weight: 600; }
+.nav-link.active::before {
+  content: ''; position: absolute; left: -3px; top: 50%; transform: translateY(-50%);
+  width: 3px; height: 60%; border-radius: 3px; background: var(--emtel-red);
+}
+
+/* Rail + skeleton (unchanged behaviour) */
+@keyframes rail-shimmer { 0% { opacity: 0.65; } 50% { opacity: 1; } 100% { opacity: 0.65; } }
+@keyframes rail-pulse { 0% { opacity: 0.8; } 50% { opacity: 1; } 100% { opacity: 0.8; } }
 .rail-active-good { animation: rail-shimmer 2.4s ease-in-out infinite; }
 .rail-active-amber { animation: rail-pulse 1.4s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) {
-  .rail-active-good, .rail-active-amber { animation: none; }
-  * { transition: none !important; }
-}
 
 .skeleton {
   background: linear-gradient(90deg, var(--surface-2) 25%, var(--line) 50%, var(--surface-2) 75%);
   background-size: 200% 100%;
   animation: skeleton-wave 1.4s infinite;
-  border-radius: 6px;
+  border-radius: 8px;
 }
 @keyframes skeleton-wave { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
-@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

@@ -36,9 +36,18 @@
   --wf-loan-tint:     #F5F9DB;   /* lime   #BED600 → 12% */
   --neutral-tint:     #F3F4F6;   /* grey   #D6D9DB → soft */
 
-  --radius-card: 12px; --radius-chip: 999px;
-  --shadow-1: 0 1px 2px rgb(17 17 17 / .06), 0 1px 8px rgb(17 17 17 / .05);
+  --radius-card: 16px; --radius-chip: 999px; --radius-btn: 10px;
+  /* Layered, soft elevation — Apple-grade depth */
+  --shadow-1: 0 1px 2px rgb(17 17 17 / .04), 0 4px 16px rgb(17 17 17 / .05);
+  --shadow-2: 0 2px 6px rgb(17 17 17 / .06), 0 16px 40px rgb(17 17 17 / .10);
+  --shadow-red: 0 8px 28px rgb(255 0 0 / .26);
   --focus-ring: 0 0 0 3px rgb(255 0 0 / .30);
+
+  /* Motion — "Feel Free": fluid, spring-like easing */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-1: 160ms; --dur-2: 320ms; --dur-3: 520ms;
+  --blur-glass: saturate(180%) blur(20px);
 
   --font-ui: 'Asap', system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
