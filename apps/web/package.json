@@ -12,6 +12,7 @@
   "dependencies": {
     "@fontsource/asap": "^5.1.0",
     "@fontsource/ibm-plex-mono": "^5.1.0",
+    "@fontsource/playfair-display": "^5.2.8",
     "@rms/shared": "*",
     "@tanstack/react-query": "^5.62.0",
     "date-fns": "^4.1.0",

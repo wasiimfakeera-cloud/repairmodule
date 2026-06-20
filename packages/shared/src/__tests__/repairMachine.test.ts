@@ -99,11 +99,13 @@ describe('repair machine — every transition', () => {
 });
 
 describe('imei', () => {
-  it('generates and validates Luhn IMEIs', () => {
+  it('accepts digit IMEIs without a checksum', () => {
     const imei = makeImei('35420911234567');
     expect(isValidImei(imei)).toBe(true);
-    expect(isValidImei('123456789012345')).toBe(false);
+    // Checksum no longer enforced — any 14–16 digit string is accepted.
+    expect(isValidImei('123456789012345')).toBe(true);
     expect(isValidImei('abc')).toBe(false);
+    expect(isValidImei('123')).toBe(false);
   });
   it('masks msisdn', () => {
     expect(maskMsisdn('23052971234')).toBe('230****1234');

@@ -1,6 +1,8 @@
-/** IMEI rules — CLAUDE.md domain rule 4: 15 digits, Luhn-validated. */
+/** IMEI rules — checksum/Luhn validation removed per operator request (2026-06-19).
+ *  We now accept any plausible IMEI string of digits without verifying the check digit. */
 
 export function luhnCheck(digits: string): boolean {
+  // Retained for compatibility (e.g. seeders/tests) but no longer used to gate input.
   if (!/^\d+$/.test(digits)) return false;
   let sum = 0;
   let dbl = false;
@@ -17,7 +19,8 @@ export function luhnCheck(digits: string): boolean {
 }
 
 export function isValidImei(imei: string): boolean {
-  return /^\d{15}$/.test(imei) && luhnCheck(imei);
+  // No checksum: just require a non-empty run of digits of reasonable length.
+  return /^\d{14,16}$/.test(imei);
 }
 
 /** Compute the Luhn check digit for a 14-digit IMEI body (used by seeders/tests). */

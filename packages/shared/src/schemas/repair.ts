@@ -1,11 +1,9 @@
 import { z } from 'zod';
 import { CUSTOMER_TYPES, FAULT_CATEGORIES, WORKFLOW_TYPES } from '../enums.js';
-import { isValidImei } from '../imei.js';
 
 export const ImeiSchema = z
   .string()
-  .regex(/^\d{15}$/, 'IMEI must be exactly 15 digits')
-  .refine(isValidImei, 'IMEI failed Luhn check');
+  .regex(/^\d{14,16}$/, 'IMEI must be 14–16 digits');
 
 export const ConditionChecklistSchema = z.object({
   screen: z.enum(['OK', 'SCRATCHED', 'CRACKED']),

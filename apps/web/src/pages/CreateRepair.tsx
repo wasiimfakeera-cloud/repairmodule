@@ -2,20 +2,20 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
-  Building2, Check, CheckCircle2, Circle, GitBranch, Pencil, Phone, Search, Smartphone, User, Wrench, Wifi,
+  ArrowLeft, ArrowRight, BatteryCharging, Building2, Camera, Check, CheckCircle2, ClipboardCheck,
+  Droplet, MoreHorizontal, Package, Pencil, Plug, Power, QrCode, ReceiptText, ScanLine, Search,
+  Settings, ShieldCheck, Smartphone, User, Volume2, Wifi, WifiOff, X,
 } from 'lucide-react';
 import { api, ApiProblem } from '../lib/api';
-import { MonoId } from '../components/ui';
-import { isValidImei, FAULT_CATEGORIES, DEVICE_TYPES, DEVICE_TYPE_LABELS, DEVICE_TYPE_DESCRIPTIONS } from '@rms/shared';
+import { isValidImei, FAULT_CATEGORIES } from '@rms/shared';
 import type { DeviceType, WorkflowType } from '@rms/shared';
+import '../styles/wizard.css';
 
 interface PosDevice {
   imei: string; brand: string; model: string; deviceType?: DeviceType | null; salesTxnNo?: string | null;
   posInvoiceNo?: string | null; saleDate: string | null; warrantyEnd: string | null;
   inWarranty: boolean; warrantyDaysRemaining: number;
 }
-
-// ── Real Oracle POS (handset) ──
 interface PosSalesRow {
   TRANS_NUM: string; RCPT_TRANS_NUM: string; TRANS_DATE: string; USER_NAME: string;
   PAYMENT_METHOD: string | null; CUSTOMERTYPE: string; CUSTOMERNAME: string | null; SERVICE_NO: string | null;
@@ -38,7 +38,6 @@ interface PosTxnLine {
   location: string; itemPrice: number; cancelled: boolean; device: PosDevice;
 }
 interface PosTxnLines { found: boolean; txn: string; message: string | null; lines: PosTxnLine[] }
-
 interface CrmCustomer {
   found: boolean; msisdn: string; fullName: string | null; email: string | null;
   customerType: 'INDIVIDUAL' | 'CORPORATE'; corporateName: string | null; brn: string | null;
@@ -48,9 +47,44 @@ interface CrmCustomer {
 
 type LookupMode = 'IMEI' | 'SALES_TXN' | 'MANUAL';
 
+const STEPS = [
+  { bg: 'var(--emtel-red)', cta: 'bc-r', num: '01', title: 'Identify the device', hint: 'Scan the IMEI or look up by sales transaction to identify the unit being brought in for repair.' },
+  { bg: 'var(--wf-warranty)', cta: 'bc-t', num: '02', title: 'Look up the customer', hint: 'Search by mobile number to pull CRM account details, then confirm who we should contact about the repair.' },
+  { bg: 'var(--wf-oow)', cta: 'bc-p', num: '03', title: 'Fault & condition', hint: 'Categorise the fault, describe what the customer reported, and record the physical condition on drop-off.' },
+  { bg: 'var(--wf-obf)', cta: 'bc-l', num: '04', title: 'Route the repair', hint: 'Select the repair workflow. The system auto-recommends based on warranty — override if needed.' },
+];
+const STEP_LABELS = ['Device', 'Customer', 'Fault & condition', 'Workflow'];
+
+const FAULT_META: Record<string, { icon: React.ReactNode; theme: string }> = {
+  SCREEN: { icon: <Smartphone size={16} />, theme: 't-purple' },
+  BATTERY: { icon: <BatteryCharging size={16} />, theme: 't-red' },
+  CHARGING: { icon: <Plug size={16} />, theme: 't-gold' },
+  AUDIO: { icon: <Volume2 size={16} />, theme: 't-teal' },
+  CAMERA: { icon: <Camera size={16} />, theme: 't-blue' },
+  NETWORK: { icon: <WifiOff size={16} />, theme: 't-coral' },
+  LIQUID_DAMAGE: { icon: <Droplet size={16} />, theme: 't-teal' },
+  PHYSICAL_DAMAGE: { icon: <Package size={16} />, theme: 't-coral' },
+  SOFTWARE: { icon: <Settings size={16} />, theme: 't-lime' },
+  NO_POWER: { icon: <Power size={16} />, theme: 't-red' },
+  OTHER: { icon: <MoreHorizontal size={16} />, theme: 't-gray' },
+};
+
+function OptBtn({ theme, active, icon, label, sub, onClick }: { theme: string; active: boolean; icon: React.ReactNode; label: string; sub?: string; onClick: () => void }) {
+  return (
+    <button type="button" className={`ob ${theme} ${active ? 'active' : ''}`} onClick={onClick}>
+      <span className="ob-check"><Check size={11} strokeWidth={3} /></span>
+      <div className="ob-ic">{icon}</div>
+      <div className="ob-lbl">{label}</div>
+      {sub && <div className="ob-sub">{sub}</div>}
+    </button>
+  );
+}
+
 export function CreateRepair() {
   const navigate = useNavigate();
-  // ── Device ─────────────────────────────────────────────────
+  const [step, setStep] = useState(0);
+
+  // ── Device ──
   const [deviceType, setDeviceType] = useState<DeviceType>('HANDSET');
   const [lookupMode, setLookupMode] = useState<LookupMode>('IMEI');
   const [imei, setImei] = useState('');
@@ -64,12 +98,10 @@ export function CreateRepair() {
   const [workflowType, setWorkflowType] = useState<WorkflowType>('WARRANTY');
   const [warrantyOverride, setWarrantyOverride] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
-  const [condition, setCondition] = useState({
-    screen: 'OK', housing: 'OK', buttons: 'OK', liquidIndicator: 'CLEAR', powersOn: true,
-  });
+  const [condition, setCondition] = useState({ screen: 'OK', housing: 'OK', buttons: 'OK', liquidIndicator: 'CLEAR', powersOn: true });
   const [error, setError] = useState('');
 
-  // ── Customer (CRM lookup) ──────────────────────────────────
+  // ── Customer (CRM) ──
   const [msisdn, setMsisdn] = useState('');
   const [crm, setCrm] = useState<CrmCustomer | null>(null);
   const [manualMode, setManualMode] = useState(false);
@@ -78,7 +110,7 @@ export function CreateRepair() {
   const [manualMsisdn, setManualMsisdn] = useState('');
   const [lookupMsg, setLookupMsg] = useState('');
 
-  // ── Repair contact (notification channel) ──────────────────
+  // ── Repair contact ──
   const [contactName, setContactName] = useState('');
   const [contactNumber, setContactNumber] = useState('');
   const [contactEmail, setContactEmail] = useState('');
@@ -88,17 +120,14 @@ export function CreateRepair() {
   const stockPath = isHandset ? 'handset' : 'router';
   const idParam = isHandset ? 'imei' : 'serial';
 
-  // Real Oracle POS verification — handset (gsm_imei_master) or router (inv_router_master)
   const stockQ = useQuery({
     queryKey: ['pos-stock', stockPath, imei],
     queryFn: () => api<PosHandset>(`/api/v1/pos/${stockPath}?${idParam}=${imei}`),
     enabled: imeiValid && lookupMode === 'IMEI',
   });
 
-  // Sales-transaction lookups
   const [txnLines, setTxnLines] = useState<PosTxnLines | null>(null);
   const [selectedImei, setSelectedImei] = useState('');
-
   const stockTxn = useMutation({
     mutationFn: () => api<PosTxnLines>(`/api/v1/pos/${stockPath}/by-sales-txn?txn=${encodeURIComponent(salesTxnNo)}`),
     onSuccess: (r) => {
@@ -109,12 +138,9 @@ export function CreateRepair() {
     },
     onError: (e) => { setTxnLines(null); setTxnMsg(e instanceof ApiProblem ? e.message : 'POS lookup failed.'); },
   });
-  const runTxnQuery = () => stockTxn.mutate();
-  const txnPending = stockTxn.isPending;
   const selectLine = (line: PosTxnLine) => { setSelectedImei(line.imei); setImei(line.imei); };
   const selectedLine = txnLines?.lines.find((l) => l.imei === selectedImei) ?? null;
 
-  /** Unified resolved device across modes + device types. */
   const resolvedDevice: PosDevice | null =
     lookupMode === 'MANUAL'
       ? (manualBrand.trim() && manualModel.trim()
@@ -124,23 +150,15 @@ export function CreateRepair() {
         ? (stockQ.data?.found ? stockQ.data.device : null)
         : (selectedLine?.device ?? null);
 
-  /** Sales transaction number to persist with the RO. */
   const effectiveSalesTxn =
-    salesTxnNo ||
-    (lookupMode === 'IMEI' ? stockQ.data?.sales?.[0]?.TRANS_NUM : undefined) ||
-    resolvedDevice?.salesTxnNo ||
-    undefined;
+    salesTxnNo || (lookupMode === 'IMEI' ? stockQ.data?.sales?.[0]?.TRANS_NUM : undefined) || resolvedDevice?.salesTxnNo || undefined;
 
-  // auto-suggest workflow from a resolved POS device
   useMemo(() => {
-    if (resolvedDevice && lookupMode !== 'MANUAL') {
-      setWorkflowType(resolvedDevice.inWarranty ? 'WARRANTY' : 'OOW');
-    }
+    if (resolvedDevice && lookupMode !== 'MANUAL') setWorkflowType(resolvedDevice.inWarranty ? 'WARRANTY' : 'OOW');
   }, [resolvedDevice, lookupMode]);
 
   const switchMode = (m: LookupMode) => {
-    setLookupMode(m);
-    setError('');
+    setLookupMode(m); setError('');
     if (m !== 'SALES_TXN') { setTxnMsg(''); setTxnLines(null); setSelectedImei(''); }
     if (m !== 'IMEI' && m !== 'MANUAL') setImei('');
   };
@@ -148,67 +166,33 @@ export function CreateRepair() {
   const lookup = useMutation({
     mutationFn: () => api<CrmCustomer>(`/api/v1/customers/lookup?msisdn=${msisdn.replace(/\D/g, '')}`),
     onSuccess: (c) => {
-      if (c.found) {
-        setCrm(c); setManualMode(false); setLookupMsg('');
-        setContactName(c.fullName ?? ''); setContactNumber(c.msisdn ?? ''); setContactEmail(c.email ?? '');
-      } else {
-        setCrm(null); setManualMode(true); setManualMsisdn(msisdn.replace(/\D/g, ''));
-        setLookupMsg('No customer found for this number in CRM — capture the details manually below.');
-      }
+      if (c.found) { setCrm(c); setManualMode(false); setLookupMsg(''); setContactName(c.fullName ?? ''); setContactNumber(c.msisdn ?? ''); setContactEmail(c.email ?? ''); }
+      else { setCrm(null); setManualMode(true); setManualMsisdn(msisdn.replace(/\D/g, '')); setLookupMsg('No customer found in CRM — capture the details manually.'); }
     },
-    onError: (e) => {
-      setCrm(null); setManualMode(true); setManualMsisdn(msisdn.replace(/\D/g, ''));
-      setLookupMsg(e instanceof ApiProblem ? `${e.message} — capture manually below.` : 'CRM unavailable — capture manually below.');
-    },
+    onError: (e) => { setCrm(null); setManualMode(true); setManualMsisdn(msisdn.replace(/\D/g, '')); setLookupMsg(e instanceof ApiProblem ? `${e.message} — capture manually.` : 'CRM unavailable — capture manually.'); },
   });
+  const resetCustomer = () => { setCrm(null); setManualMode(false); setLookupMsg(''); setManualName(''); setManualEmail(''); setContactName(''); setContactNumber(''); setContactEmail(''); };
 
-  const resetCustomer = () => {
-    setCrm(null); setManualMode(false); setLookupMsg('');
-    setManualName(''); setManualEmail('');
-    setContactName(''); setContactNumber(''); setContactEmail('');
-  };
-
-  const resolvedCustomer =
-    crm?.found
-      ? { customerType: crm.customerType, clmRef: crm.crmCustId ?? undefined, fullName: crm.fullName ?? '', msisdn: crm.msisdn, email: crm.email ?? undefined, corporateName: crm.corporateName ?? undefined }
-      : manualMode
-        ? { customerType: 'INDIVIDUAL' as const, fullName: manualName, msisdn: manualMsisdn.replace(/\D/g, '') || undefined, email: manualEmail || undefined }
-        : null;
-
+  const resolvedCustomer = crm?.found
+    ? { customerType: crm.customerType, clmRef: crm.crmCustId ?? undefined, fullName: crm.fullName ?? '', msisdn: crm.msisdn, email: crm.email ?? undefined, corporateName: crm.corporateName ?? undefined }
+    : manualMode ? { customerType: 'INDIVIDUAL' as const, fullName: manualName, msisdn: manualMsisdn.replace(/\D/g, '') || undefined, email: manualEmail || undefined } : null;
   const resolvedContact = crm?.found
     ? { name: contactName, msisdn: contactNumber.replace(/\D/g, '') || undefined, email: contactEmail || undefined }
-    : manualMode
-      ? { name: manualName, msisdn: manualMsisdn.replace(/\D/g, '') || undefined, email: manualEmail || undefined }
-      : null;
+    : manualMode ? { name: manualName, msisdn: manualMsisdn.replace(/\D/g, '') || undefined, email: manualEmail || undefined } : null;
 
   const idempotencyKey = useMemo(() => crypto.randomUUID(), []);
-
   const capture = useMutation({
-    mutationFn: () =>
-      api<{ repairOrderId: number; roNumber: string }>('/api/v1/repair-orders', {
-        method: 'POST',
-        idempotencyKey,
-        body: {
-          imei,
-          deviceType,
-          salesTxnNo: effectiveSalesTxn,
-          workflowType,
-          faultCategory,
-          faultDescription,
-          condition: { ...condition, accessories: [] },
-          warrantyOverride,
-          overrideReason: warrantyOverride ? overrideReason : undefined,
-          customer: resolvedCustomer,
-          repairContact: resolvedContact && resolvedContact.name.length >= 2 ? resolvedContact : undefined,
-          device: {
-            brand: resolvedDevice?.brand ?? 'Unknown',
-            model: resolvedDevice?.model ?? 'Unknown',
-            posInvoiceNo: resolvedDevice?.posInvoiceNo ?? undefined,
-            saleDate: resolvedDevice?.saleDate ?? undefined,
-            warrantyEnd: resolvedDevice?.warrantyEnd ?? undefined,
-          },
-        },
-      }),
+    mutationFn: () => api<{ repairOrderId: number; roNumber: string }>('/api/v1/repair-orders', {
+      method: 'POST', idempotencyKey,
+      body: {
+        imei, deviceType, salesTxnNo: effectiveSalesTxn, workflowType, faultCategory, faultDescription,
+        condition: { ...condition, accessories: [] },
+        warrantyOverride, overrideReason: warrantyOverride ? overrideReason : undefined,
+        customer: resolvedCustomer,
+        repairContact: resolvedContact && resolvedContact.name.length >= 2 ? resolvedContact : undefined,
+        device: { brand: resolvedDevice?.brand ?? 'Unknown', model: resolvedDevice?.model ?? 'Unknown', posInvoiceNo: resolvedDevice?.posInvoiceNo ?? undefined, saleDate: resolvedDevice?.saleDate ?? undefined, warrantyEnd: resolvedDevice?.warrantyEnd ?? undefined },
+      },
+    }),
     onSuccess: (res) => navigate(`/repairs/${res.repairOrderId}`),
     onError: (err) => setError(err instanceof ApiProblem ? err.message : 'Capture failed'),
   });
@@ -217,493 +201,292 @@ export function CreateRepair() {
   const contactReady = Boolean(resolvedContact && resolvedContact.name.length >= 2);
   const deviceReady = imeiValid && Boolean(resolvedDevice);
   const faultReady = faultDescription.trim().length >= 5;
-  const canCapture =
-    deviceReady && customerReady && contactReady && faultReady &&
-    (!warrantyOverride || overrideReason.length >= 5) && !capture.isPending;
+  const overrideOk = !warrantyOverride || overrideReason.length >= 5;
+  const stepValid = [deviceReady, customerReady && contactReady, faultReady, deviceReady && customerReady && contactReady && faultReady && overrideOk && !capture.isPending];
 
-  // Explicit list of what still blocks capture — shown next to the disabled button.
-  const missing: string[] = [];
-  if (!deviceReady) missing.push('a resolved device (IMEI / sales txn / manual)');
-  if (!customerReady) missing.push('a customer (look up or enter manually)');
-  if (crm?.found && !contactReady) missing.push('a repair contact person');
-  if (!faultReady) missing.push('the fault description (free text, min 5 chars)');
-  if (warrantyOverride && overrideReason.length < 5) missing.push('the warranty override reason');
+  const cfg = STEPS[step]!;
+  const handleCta = () => { if (step < 3) setStep(step + 1); else capture.mutate(); };
+  const cardClass = (i: number) => `wiz-card ${i === step ? 'v' : i < step ? 'hl' : 'hr'}`;
 
-  const checklistOption = (field: keyof typeof condition, value: string, label: string) => (
-    <button
-      key={`${field}:${value}`}
-      type="button"
-      className="px-3 py-1.5 rounded-lg text-sm border"
-      style={{
-        borderColor: condition[field] === value ? 'var(--emtel-red)' : 'var(--line)',
-        background: condition[field] === value ? 'var(--emtel-red-tint)' : 'var(--surface-1)',
-        fontWeight: condition[field] === value ? 600 : 400,
-      }}
-      onClick={() => setCondition((c) => ({ ...c, [field]: value }))}
-    >
-      {label}
-    </button>
+  const initials = (name: string) => name.trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+  const condSeverity = (v: string) => (v === 'OK' || v === 'CLEAR' ? 'ok' : v === 'SCRATCHED' ? 'warn' : 'bad');
+  const condRow = (label: string, field: keyof typeof condition, icon: React.ReactNode, opts: [string, string][]) => (
+    <div className="crow">
+      <span className="clbl">{icon} {label}</span>
+      <div className="cseg">
+        {opts.map(([val, lbl]) => (
+          <button key={val} type="button" className={`csb ${condition[field] === val ? condSeverity(val) : ''}`} onClick={() => setCondition((c) => ({ ...c, [field]: val }))}>{lbl}</button>
+        ))}
+      </div>
+    </div>
   );
 
-  const seg = (active: boolean) => ({
-    borderColor: active ? 'var(--emtel-red)' : 'var(--line)',
-    background: active ? 'var(--emtel-red-tint)' : 'var(--surface-1)',
-    fontWeight: active ? 600 : 400,
-  });
-
   return (
-    <div className="max-w-3xl flex flex-col gap-4 pb-24">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Create repair order</h1>
-        <p className="text-sm" style={{ color: 'var(--ink-600)' }}>Capture a device, identify the customer, and log the fault — in under 90 seconds.</p>
-      </div>
-
-      {/* 1 — Device */}
-      <Section num={1} title="Device" subtitle="Identify the unit to repair" accent="--wf-warranty" tint="--wf-warranty-tint" icon={<Smartphone size={18} />}>
-
-        {/* Device type with descriptions */}
-        <div>
-          <div className="text-sm font-medium mb-1">Device type</div>
-          <div className="grid grid-cols-2 gap-2">
-            {DEVICE_TYPES.map((t) => (
-              <button
-                key={t}
-                type="button"
-                className="px-4 py-3 rounded-lg border text-left flex items-start gap-3"
-                style={seg(deviceType === t)}
-                onClick={() => setDeviceType(t)}
-              >
-                <span className="mt-0.5">{t === 'HANDSET' ? <Smartphone size={18} /> : <Wifi size={18} />}</span>
-                <span>
-                  <span className="block text-sm font-semibold">{DEVICE_TYPE_LABELS[t]}</span>
-                  <span className="block text-xs" style={{ color: 'var(--ink-600)' }}>{DEVICE_TYPE_DESCRIPTIONS[t]}</span>
-                </span>
-              </button>
-            ))}
+    <div className="wiz wiz-page flex items-stretch justify-center">
+      <div className="wiz-shell">
+        {/* ── LEFT ── */}
+        <div className="wiz-left" style={{ background: cfg.bg }}>
+          <div className="wiz-left-inner wiz-logo-row">
+            <ShieldCheck size={26} color="rgba(255,255,255,0.92)" />
+            <div>
+              <div className="wiz-logo-wordmark">EMTEL</div>
+              <span className="wiz-logo-tagline">Feel Free</span>
+            </div>
           </div>
-        </div>
-
-        {/* Lookup mode tabs */}
-        <div>
-          <div className="text-sm font-medium mb-1">Find device by</div>
-          <div className="flex gap-2">
-            {([['IMEI', 'IMEI'], ['SALES_TXN', 'Sales transaction'], ['MANUAL', 'Manual entry']] as const).map(([m, label]) => (
-              <button key={m} type="button" className="px-4 py-2 rounded-lg border text-sm" style={seg(lookupMode === m)} onClick={() => switchMode(m)}>
-                {label}
-              </button>
-            ))}
+          <div className="wiz-left-inner">
+            <div className="wiz-step-number">{cfg.num}</div>
+            <div className="wiz-step-title">{cfg.title}</div>
+            <div className="wiz-step-hint">{cfg.hint}</div>
           </div>
-        </div>
-
-        {/* IMEI / serial mode */}
-        {lookupMode === 'IMEI' && (
-          <>
-            <label className="text-sm font-medium">
-              {isHandset ? 'IMEI (15 digits)' : 'Serial / IMEI (15 digits)'}
-              <input className="mono text-lg tracking-wider" value={imei} autoFocus maxLength={15} onChange={(e) => setImei(e.target.value.replace(/\D/g, ''))} placeholder={isHandset ? '354209…' : '863442…'} />
-            </label>
-            {imei.length === 15 && !imeiValid && <div className="text-sm" style={{ color: 'var(--emtel-red-text)' }}>Checksum failed — re-scan or re-type.</div>}
-            {stockQ.isFetching && <div className="skeleton h-24 w-full" />}
-            {imeiValid && !stockQ.isFetching && stockQ.data && (
-              stockQ.data.found
-                ? <HandsetResult data={stockQ.data} />
-                : <NoPosMatch text={isHandset ? 'IMEI not found in Emtel POS stock.' : 'Serial not found in Emtel POS router stock.'} onManual={() => switchMode('MANUAL')} />
-            )}
-            {stockQ.isError && <NoPosMatch text="POS lookup unavailable — capture the device manually." onManual={() => switchMode('MANUAL')} />}
-          </>
-        )}
-
-        {/* Sales transaction mode */}
-        {lookupMode === 'SALES_TXN' && (
-          <>
-            <label className="text-sm font-medium">
-              Sales transaction number (Main POS)
-              <div className="flex gap-2">
-                <input className="mono" value={salesTxnNo} onChange={(e) => { setSalesTxnNo(e.target.value); setTxnMsg(''); setTxnLines(null); setSelectedImei(''); }} placeholder="e.g. 2SLS/000549960/26" onKeyDown={(e) => { if (e.key === 'Enter' && salesTxnNo) runTxnQuery(); }} />
-                <button type="button" className="btn-primary inline-flex items-center gap-2" disabled={!salesTxnNo || txnPending} onClick={runTxnQuery}>
-                  <Search size={15} /> {txnPending ? 'Querying…' : 'Query'}
+          <div className="wiz-left-inner wiz-snav">
+            {STEP_LABELS.map((lbl, i) => (
+              <div key={lbl}>
+                <button type="button" className={`wiz-snav-item ${i === step ? 'active' : i < step ? 'done' : ''}`} onClick={() => { if (i < step) setStep(i); }}>
+                  <div className="wiz-snav-dot" /><div className="wiz-snav-lbl">{lbl}</div>
                 </button>
+                {i < STEP_LABELS.length - 1 && <div className="wiz-snav-line" />}
               </div>
-            </label>
-            {txnLines?.found && txnLines.lines.length > 1 && (
-              <SalesLinePicker lines={txnLines.lines} selectedImei={selectedImei} onSelect={selectLine} />
-            )}
-            {selectedLine && <HandsetLineResult line={selectedLine} />}
-            {txnMsg && <NoPosMatch text={txnMsg} onManual={() => switchMode('MANUAL')} />}
-          </>
-        )}
-
-        {/* Manual entry mode */}
-        {lookupMode === 'MANUAL' && (
-          <div className="flex flex-col gap-3">
-            <div className="text-sm rounded-lg p-3" style={{ background: 'var(--surface-2)', color: 'var(--ink-600)' }}>
-              Manual capture — use this when the device is not found by IMEI or sales transaction.
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="text-sm font-medium">Brand<input value={manualBrand} onChange={(e) => setManualBrand(e.target.value)} placeholder="e.g. Samsung" /></label>
-              <label className="text-sm font-medium">Model<input value={manualModel} onChange={(e) => setManualModel(e.target.value)} placeholder="e.g. Galaxy S25" /></label>
-            </div>
-            <label className="text-sm font-medium">
-              IMEI (15 digits)
-              <input className="mono text-lg tracking-wider" value={imei} maxLength={15} onChange={(e) => setImei(e.target.value.replace(/\D/g, ''))} placeholder="354209…" />
-            </label>
-            {imei.length === 15 && !imeiValid && <div className="text-sm" style={{ color: 'var(--emtel-red-text)' }}>IMEI failed Luhn check — re-scan or re-type.</div>}
-            <label className="text-sm font-medium">Sales transaction number (optional)<input className="mono" value={salesTxnNo} onChange={(e) => setSalesTxnNo(e.target.value)} placeholder="POS reference, if known" /></label>
+            ))}
           </div>
-        )}
+        </div>
 
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" className="w-auto" checked={warrantyOverride} onChange={(e) => setWarrantyOverride(e.target.checked)} />
-          Override warranty decision (logged & Admin-reportable)
-        </label>
-        {warrantyOverride && <input placeholder="Mandatory override reason" value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />}
-      </Section>
-
-      {/* 2 — Customer (CRM lookup) */}
-      <Section num={2} title="Customer" subtitle="Look up the account from CRM by mobile number" accent="--wf-oow" tint="--wf-oow-tint" icon={<User size={18} />}>
-
-        {!crm?.found && !manualMode && (
-          <div className="flex items-end gap-2">
-            <label className="text-sm font-medium flex-1">
-              Mobile number (CRM lookup)
-              <input className="mono" value={msisdn} maxLength={15} placeholder="e.g. 57271967" onChange={(e) => setMsisdn(e.target.value.replace(/\D/g, ''))} onKeyDown={(e) => { if (e.key === 'Enter' && msisdn.replace(/\D/g, '').length >= 7) lookup.mutate(); }} />
-            </label>
-            <button type="button" className="btn-primary inline-flex items-center gap-2" disabled={msisdn.replace(/\D/g, '').length < 7 || lookup.isPending} onClick={() => lookup.mutate()}>
-              <Search size={15} /> {lookup.isPending ? 'Looking up…' : 'Look up'}
-            </button>
+        {/* ── RIGHT ── */}
+        <div className="wiz-right">
+          <div className="wiz-rh">
+            <span className="wiz-rh-title">New repair order</span>
+            <div className="wiz-rh-r">
+              <span className="wiz-rh-ts">{new Date().toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+              <button type="button" className="wiz-rh-cancel" onClick={() => navigate('/queue')}><X size={12} /> Discard</button>
+            </div>
           </div>
-        )}
+          <div className="wiz-progress-rail"><div className="wiz-progress-bar" style={{ width: `${(step + 1) / 4 * 100}%`, background: cfg.bg }} /></div>
 
-        {lookupMsg && !crm?.found && <div className="text-sm px-3 py-2 rounded-lg" style={{ background: 'var(--surface-2)', color: 'var(--ink-600)' }}>{lookupMsg}</div>}
+          <div className="wiz-cards">
+            {/* STEP 1 — DEVICE */}
+            <div className={cardClass(0)}>
+              <div className="c-title">What device are we repairing?</div>
+              <div className="c-sub">Select type, then identify the unit by IMEI, sales transaction, or manual entry.</div>
 
-        {crm?.found && (
-          <div className="rounded-lg p-4 flex flex-col gap-3" style={{ background: 'var(--surface-2)' }}>
-            <div className="flex items-center gap-2">
-              <div className="flex items-center justify-center w-9 h-9 rounded-full text-white" style={{ background: crm.customerType === 'CORPORATE' ? 'var(--wf-oow)' : 'var(--wf-warranty)' }}>
-                {crm.customerType === 'CORPORATE' ? <Building2 size={18} /> : <User size={18} />}
-              </div>
-              <div>
-                <div className="font-semibold flex items-center gap-2">
-                  {crm.fullName}
-                  <span className="inline-flex items-center gap-1 text-xs font-medium" style={{ color: 'var(--sla-good)' }}><Check size={13} /> Found in CRM</span>
+              <div className="field">
+                <span className="flbl">Device type</span>
+                <div className="og">
+                  <OptBtn theme="t-red" active={deviceType === 'HANDSET'} icon={<Smartphone size={17} />} label="Handset" sub="Phone · Tablet · Wearable" onClick={() => setDeviceType('HANDSET')} />
+                  <OptBtn theme="t-teal" active={deviceType === 'FIXED_WIRELESS'} icon={<Wifi size={17} />} label="Fixed Wireless" sub="Router · Camera · Extender" onClick={() => setDeviceType('FIXED_WIRELESS')} />
                 </div>
-                <div className="text-xs" style={{ color: 'var(--ink-400)' }}>{crm.customerType === 'CORPORATE' ? 'Corporate customer' : 'Individual customer'}</div>
               </div>
-              <button type="button" className="btn-secondary text-xs ml-auto inline-flex items-center gap-1" onClick={resetCustomer}><Pencil size={12} /> Change</button>
+
+              <div className="field">
+                <span className="flbl">Find device by</span>
+                <div className="og">
+                  <OptBtn theme="t-purple" active={lookupMode === 'IMEI'} icon={<ScanLine size={17} />} label="IMEI / Serial" sub="Device code" onClick={() => switchMode('IMEI')} />
+                  <OptBtn theme="t-gold" active={lookupMode === 'SALES_TXN'} icon={<ReceiptText size={17} />} label="Transaction" sub="Sales order ref" onClick={() => switchMode('SALES_TXN')} />
+                  <OptBtn theme="t-gray" active={lookupMode === 'MANUAL'} icon={<Pencil size={17} />} label="Manual entry" sub="Type details" onClick={() => switchMode('MANUAL')} />
+                </div>
+              </div>
+
+              {lookupMode === 'IMEI' && (
+                <div className="field">
+                  <span className="flbl">{isHandset ? 'IMEI' : 'Serial / IMEI'}</span>
+                  <div className="irow">
+                    <input className="ew-in" value={imei} maxLength={16} placeholder={isHandset ? 'Scan or type IMEI…' : 'Scan or type serial…'} onChange={(e) => setImei(e.target.value.replace(/\D/g, ''))} />
+                  </div>
+                  {stockQ.isFetching && <div className="skeleton" style={{ height: 56, marginTop: 8 }} />}
+                  {imeiValid && !stockQ.isFetching && stockQ.data && (stockQ.data.found ? <DeviceFound device={resolvedDevice!} sale={stockQ.data.sales[0]} /> : <NoMatch text={isHandset ? 'IMEI not found in POS stock.' : 'Serial not found in POS router stock.'} onManual={() => switchMode('MANUAL')} />)}
+                  {stockQ.isError && <NoMatch text="POS lookup unavailable — capture manually." onManual={() => switchMode('MANUAL')} />}
+                </div>
+              )}
+
+              {lookupMode === 'SALES_TXN' && (
+                <div className="field">
+                  <span className="flbl">Sales transaction number</span>
+                  <div className="irow">
+                    <input className="ew-in tc" value={salesTxnNo} placeholder="e.g. 2SLS/000549960/26" onChange={(e) => { setSalesTxnNo(e.target.value); setTxnMsg(''); setTxnLines(null); setSelectedImei(''); }} onKeyDown={(e) => { if (e.key === 'Enter' && salesTxnNo) stockTxn.mutate(); }} />
+                    <button type="button" className="icon-btn" disabled={!salesTxnNo || stockTxn.isPending} onClick={() => stockTxn.mutate()}><Search size={13} /> {stockTxn.isPending ? 'Querying…' : 'Query'}</button>
+                  </div>
+                  {txnLines?.found && txnLines.lines.length > 1 && (
+                    <div className="og" style={{ flexDirection: 'column', marginTop: 8 }}>
+                      {txnLines.lines.map((l) => (
+                        <button key={l.imei} type="button" className={`found ${selectedImei === l.imei ? 'f-red' : 'f-info'}`} style={{ width: '100%', cursor: 'pointer' }} onClick={() => selectLine(l)}>
+                          <div className="f-ic r"><Smartphone size={17} /></div>
+                          <div><div className="f-name">{l.productName}</div><div className="f-sub mono">{l.imei}</div></div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {selectedLine && <DeviceFound device={selectedLine.device} line={selectedLine} />}
+                  {txnMsg && <NoMatch text={txnMsg} onManual={() => switchMode('MANUAL')} />}
+                </div>
+              )}
+
+              {lookupMode === 'MANUAL' && (
+                <>
+                  <div className="field"><span className="flbl">Brand &amp; model</span>
+                    <div className="irow">
+                      <input className="ew-in" value={manualBrand} placeholder="Brand (e.g. Samsung)" onChange={(e) => setManualBrand(e.target.value)} />
+                      <input className="ew-in" value={manualModel} placeholder="Model (e.g. Galaxy S25)" onChange={(e) => setManualModel(e.target.value)} />
+                    </div>
+                  </div>
+                  <div className="field"><span className="flbl">IMEI</span>
+                    <input className="ew-in" value={imei} maxLength={16} placeholder="Type IMEI…" onChange={(e) => setImei(e.target.value.replace(/\D/g, ''))} />
+                  </div>
+                </>
+              )}
             </div>
-            <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
-              <Field label="Mobile"><MonoId value={crm.msisdn} /></Field>
-              <Field label="Email">{crm.email ?? '—'}</Field>
-              <Field label="CRM customer ID"><MonoId value={crm.crmCustId ?? '—'} /></Field>
-              <Field label="Account type">{crm.accountType ?? '—'}{crm.status ? ` · ${crm.status}` : ''}</Field>
-              {crm.brn && <Field label="Business reg. no."><MonoId value={crm.brn} /></Field>}
-              {crm.address && <Field label="Address" wide>{crm.address}</Field>}
+
+            {/* STEP 2 — CUSTOMER */}
+            <div className={cardClass(1)}>
+              <div className="c-title">Who&rsquo;s the customer?</div>
+              <div className="c-sub">Look up the CRM account by mobile number, or register a walk-in.</div>
+
+              {!crm?.found && !manualMode && (
+                <div className="field"><span className="flbl">Mobile number</span>
+                  <div className="irow">
+                    <input className="ew-in tc" value={msisdn} maxLength={15} placeholder="e.g. 57271967" onChange={(e) => setMsisdn(e.target.value.replace(/\D/g, ''))} onKeyDown={(e) => { if (e.key === 'Enter' && msisdn.replace(/\D/g, '').length >= 7) lookup.mutate(); }} />
+                    <button type="button" className="icon-btn" disabled={msisdn.replace(/\D/g, '').length < 7 || lookup.isPending} onClick={() => lookup.mutate()}><Search size={13} /> {lookup.isPending ? 'Looking up…' : 'Look up'}</button>
+                  </div>
+                  {lookupMsg && <div className="f-sub" style={{ marginTop: 8 }}>{lookupMsg}</div>}
+                </div>
+              )}
+
+              {crm?.found && (
+                <div className="field">
+                  <div className="found f-teal" style={{ justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <div className="avatar" style={{ background: crm.customerType === 'CORPORATE' ? '#6F2C91' : '#00A599' }}>{crm.customerType === 'CORPORATE' ? <Building2 size={16} /> : initials(crm.fullName ?? '')}</div>
+                      <div>
+                        <div className="f-name">{crm.fullName}</div>
+                        <div className="f-sub">{crm.msisdn}{crm.accountType ? ` · ${crm.accountType}` : ''}{crm.status ? ` · ${crm.status}` : ''}</div>
+                        <div className="f-pill t"><CheckCircle2 size={10} /> CRM verified · {crm.customerType === 'CORPORATE' ? 'Corporate' : 'Individual'}</div>
+                      </div>
+                    </div>
+                    <button type="button" className="icon-btn" onClick={resetCustomer}><Pencil size={12} /> Change</button>
+                  </div>
+                </div>
+              )}
+
+              {manualMode && !crm?.found && (
+                <div className="field"><span className="flbl">Walk-in customer details</span>
+                  <div className="irow" style={{ marginBottom: 8 }}>
+                    <input className="ew-in" value={manualName} placeholder="Full name" onChange={(e) => setManualName(e.target.value)} />
+                    <input className="ew-in" value={manualMsisdn} maxLength={15} placeholder="Mobile" onChange={(e) => setManualMsisdn(e.target.value.replace(/\D/g, ''))} />
+                  </div>
+                  <input className="ew-in" type="email" value={manualEmail} placeholder="Email" onChange={(e) => setManualEmail(e.target.value)} />
+                  <button type="button" className="icon-btn" style={{ marginTop: 8 }} onClick={resetCustomer}><ArrowLeft size={12} /> Back to CRM lookup</button>
+                </div>
+              )}
+
+              {/* Repair contact — notification channel (CRM case) */}
+              {crm?.found && (
+                <div className="field"><span className="flbl">Repair contact — receives all SMS / email updates</span>
+                  <div className="irow" style={{ marginBottom: 8 }}>
+                    <input className="ew-in tc" value={contactName} placeholder="Contact person" onChange={(e) => setContactName(e.target.value)} />
+                    <input className="ew-in tc" value={contactNumber} maxLength={15} placeholder="Mobile" onChange={(e) => setContactNumber(e.target.value.replace(/\D/g, ''))} />
+                  </div>
+                  <input className="ew-in tc" type="email" value={contactEmail} placeholder="Email" onChange={(e) => setContactEmail(e.target.value)} />
+                  {!contactReady && <div className="f-sub" style={{ color: '#CC0000', marginTop: 6 }}>A repair contact person is required.</div>}
+                </div>
+              )}
+            </div>
+
+            {/* STEP 3 — FAULT */}
+            <div className={cardClass(2)}>
+              <div className="c-title">What&rsquo;s the fault?</div>
+              <div className="c-sub">Select the category, describe the issue, and assess physical condition.</div>
+
+              <div className="field"><span className="flbl">Fault category</span>
+                <div className="og-grid">
+                  {FAULT_CATEGORIES.map((c) => {
+                    const m = FAULT_META[c]!;
+                    return <OptBtn key={c} theme={m.theme} active={faultCategory === c} icon={m.icon} label={c.replace('_', ' ')} onClick={() => setFaultCategory(c)} />;
+                  })}
+                </div>
+              </div>
+
+              <div className="field"><span className="flbl">Description <span style={{ textTransform: 'none', letterSpacing: 0, color: '#CC0000' }}>*</span></span>
+                <textarea className="ew-in pc" rows={2} value={faultDescription} placeholder="Describe what the customer reported (min 5 chars)…" onChange={(e) => setFaultDescription(e.target.value)} />
+              </div>
+
+              <div className="field"><span className="flbl">Physical condition on drop-off</span>
+                <div className="cond-section">
+                  {condRow('Screen', 'screen', <Smartphone size={13} color="#C8A0DE" />, [['OK', 'OK'], ['SCRATCHED', 'Scratched'], ['CRACKED', 'Cracked']])}
+                  {condRow('Housing', 'housing', <Package size={13} color="#C8A0DE" />, [['OK', 'OK'], ['SCRATCHED', 'Scratched'], ['DENTED', 'Dented']])}
+                  {condRow('Liquid indicator', 'liquidIndicator', <Droplet size={13} color="#C8A0DE" />, [['CLEAR', 'Clear'], ['TRIGGERED', 'Triggered']])}
+                </div>
+              </div>
+            </div>
+
+            {/* STEP 4 — WORKFLOW */}
+            <div className={cardClass(3)}>
+              <div className="c-title">Route the repair</div>
+              <div className="c-sub">Workflow is auto-suggested based on warranty status. Override if needed.</div>
+
+              <div className="sum-row">
+                <div className="sc sc-r">Device<span>{resolvedDevice?.model ?? '—'}</span></div>
+                <div className="sc sc-t">Customer<span>{resolvedCustomer?.fullName || '—'}</span></div>
+                <div className="sc sc-p">Fault<span>{faultCategory.replace('_', ' ')}</span></div>
+                <div className="sc sc-g">Warranty<span>{resolvedDevice?.inWarranty ? 'In warranty' : 'Out of warranty'}</span></div>
+              </div>
+
+              {([
+                { w: 'WARRANTY', icon: <ShieldCheck size={18} />, ic: 'background:#FFF8E0;color:#A07800', t: 'Warranty repair', d: 'Dispatched to head office for diagnostics — no charge to customer.' },
+                { w: 'OOW', icon: <ReceiptText size={18} />, ic: 'background:#FFF0F0;color:#CC0000', t: 'Out of warranty', d: 'Customer pays. Quotation required before work begins.' },
+                { w: 'OBF', icon: <Package size={18} />, ic: 'background:#F3EAF9;color:#6F2C91', t: 'Out-of-box failure', d: 'Failed within 7 days of purchase — immediate replacement eligible.' },
+              ] as const).map((o) => {
+                const [bg, color] = o.ic.split(';').map((s) => s.split(':')[1]);
+                return (
+                  <div key={o.w} className={`wfc ${workflowType === o.w ? 'sel' : ''}`} onClick={() => setWorkflowType(o.w)}>
+                    <div className="wf-ic" style={{ background: bg, color }}>{o.icon}</div>
+                    <div>
+                      <div className="wf-t">{o.t}{resolvedDevice && ((o.w === 'WARRANTY' && resolvedDevice.inWarranty) || (o.w === 'OOW' && !resolvedDevice.inWarranty)) && <span className="rec-pill">Recommended</span>}</div>
+                      <div className="wf-d">{o.d}</div>
+                    </div>
+                  </div>
+                );
+              })}
+
+              <div className="field" style={{ marginTop: 12 }}>
+                <label className="clbl" style={{ cursor: 'pointer' }}>
+                  <input type="checkbox" style={{ width: 'auto' }} checked={warrantyOverride} onChange={(e) => setWarrantyOverride(e.target.checked)} /> Override warranty decision (logged)
+                </label>
+                {warrantyOverride && <input className="ew-in" style={{ marginTop: 8 }} value={overrideReason} placeholder="Mandatory override reason" onChange={(e) => setOverrideReason(e.target.value)} />}
+              </div>
+
+              {error && <div className="found f-red" style={{ marginTop: 12 }}><div className="f-ic r"><X size={16} /></div><div className="f-name" style={{ color: '#CC0000' }}>{error}</div></div>}
             </div>
           </div>
-        )}
 
-        {manualMode && !crm?.found && (
-          <div className="flex flex-col gap-3">
-            <div className="grid grid-cols-2 gap-3">
-              <label className="text-sm font-medium">Mobile number<input className="mono" value={manualMsisdn} maxLength={15} onChange={(e) => setManualMsisdn(e.target.value.replace(/\D/g, ''))} /></label>
-              <label className="text-sm font-medium">Full name<input value={manualName} onChange={(e) => setManualName(e.target.value)} placeholder="Customer full name" /></label>
-              <label className="text-sm font-medium col-span-2">Email<input type="email" value={manualEmail} onChange={(e) => setManualEmail(e.target.value)} placeholder="name@example.com" /></label>
-            </div>
-            <button type="button" className="btn-secondary text-xs self-start" onClick={resetCustomer}>← Back to CRM lookup</button>
-          </div>
-        )}
-      </Section>
-
-      {/* 2b — Repair contact — only when a CRM customer is selected */}
-      {crm?.found && (
-        <Section
-          badgeIcon={<Phone size={15} />}
-          title="Repair contact"
-          subtitle="Pre-filled from CRM, editable — all repair notifications (SMS / email) go here"
-          accent="--wf-loan"
-          tint="--wf-loan-tint"
-          ink
-          icon={<Phone size={18} />}
-        >
-          <div className="grid grid-cols-2 gap-3">
-            <label className="text-sm font-medium">Repair contact person<input value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="Contact name" /></label>
-            <label className="text-sm font-medium">Repair contact number<input className="mono" value={contactNumber} maxLength={15} onChange={(e) => setContactNumber(e.target.value.replace(/\D/g, ''))} placeholder="Mobile for updates" /></label>
-            <label className="text-sm font-medium col-span-2">Repair contact email<input type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} placeholder="Email for updates" /></label>
-          </div>
-          {!contactReady && <div className="text-xs" style={{ color: 'var(--emtel-red-text)' }}>A repair contact person is required.</div>}
-        </Section>
-      )}
-
-      {/* 3 — Fault & condition */}
-      <Section num={3} title="Fault & condition" subtitle="What's wrong, and the device's condition on drop-off" accent="--wf-obf" tint="--wf-obf-tint" icon={<Wrench size={18} />}>
-        <div className="grid grid-cols-2 gap-3">
-          <label className="text-sm font-medium">
-            Fault category
-            <select value={faultCategory} onChange={(e) => setFaultCategory(e.target.value)}>
-              {FAULT_CATEGORIES.map((c) => <option key={c} value={c}>{c.replace('_', ' ')}</option>)}
-            </select>
-          </label>
-        </div>
-        <label className="text-sm font-medium">
-          Description <span style={{ color: 'var(--emtel-red-text)' }}>*</span>
-          <textarea
-            rows={2}
-            value={faultDescription}
-            onChange={(e) => setFaultDescription(e.target.value)}
-            placeholder="Describe the reported fault (required, min 5 chars)…"
-            style={{ borderColor: faultDescription.trim().length > 0 && faultDescription.trim().length < 5 ? 'var(--sla-red)' : undefined }}
-          />
-        </label>
-        <div className="flex flex-col gap-2 text-sm">
-          <div className="flex items-center gap-2"><span className="w-28" style={{ color: 'var(--ink-600)' }}>Screen</span>{['OK', 'SCRATCHED', 'CRACKED'].map((v) => checklistOption('screen', v, v))}</div>
-          <div className="flex items-center gap-2"><span className="w-28" style={{ color: 'var(--ink-600)' }}>Housing</span>{['OK', 'SCRATCHED', 'DENTED'].map((v) => checklistOption('housing', v, v))}</div>
-          <div className="flex items-center gap-2"><span className="w-28" style={{ color: 'var(--ink-600)' }}>Liquid indicator</span>{['CLEAR', 'TRIGGERED'].map((v) => checklistOption('liquidIndicator', v, v))}</div>
-        </div>
-      </Section>
-
-      {/* 4 — Workflow */}
-      <Section num={4} title="Workflow" subtitle="How this repair is routed" accent="--ink-400" tint="--neutral-tint" icon={<GitBranch size={18} />}>
-        <div className="flex gap-2">
-          {(['WARRANTY', 'OOW', 'OBF'] as const).map((w) => (
-            <button key={w} type="button" className="px-4 py-2 rounded-lg border font-medium text-sm" style={seg(workflowType === w)} onClick={() => setWorkflowType(w)}>
-              {w === 'WARRANTY' ? 'Warranty' : w === 'OOW' ? 'Out of warranty' : 'Out-of-box failure'}
+          <div className="card-nav">
+            <div>{step > 0 && <button type="button" className="btn-back" onClick={() => setStep(step - 1)}><ArrowLeft size={14} /> Back</button>}</div>
+            <button type="button" className={`btn-cta ${cfg.cta}`} disabled={!stepValid[step]} onClick={handleCta}>
+              {step < 3 ? <>Continue <ArrowRight size={15} /></> : <><ClipboardCheck size={15} /> {capture.isPending ? 'Capturing…' : 'Capture repair order'}</>}
             </button>
-          ))}
-        </div>
-        <div className="text-sm" style={{ color: 'var(--ink-600)' }}>
-          {workflowType === 'WARRANTY' && 'Phone is dispatched to head office for first diagnostic — no charge to the customer.'}
-          {workflowType === 'OOW' && 'Head office diagnoses and issues a quote for customer approval before any repair starts.'}
-          {workflowType === 'OBF' && 'Out-of-box failure — immediate replacement from store/requisitioned stock.'}
-        </div>
-      </Section>
-
-      {error && <div className="px-4 py-3 rounded-lg text-sm" style={{ background: 'var(--sla-red-bg)', color: 'var(--emtel-red-text)' }}>{error}</div>}
-
-      {/* Sticky progress + capture bar */}
-      <div
-        className="sticky bottom-0 -mx-5 px-5 py-3 flex flex-col gap-2"
-        style={{ background: 'color-mix(in srgb, var(--surface-1) 92%, transparent)', borderTop: '1px solid var(--line)', backdropFilter: 'blur(6px)' }}
-      >
-        <div className="flex items-center gap-4 flex-wrap">
-          <div className="flex items-center gap-2 flex-wrap">
-            <ReadyChip ok={deviceReady} label="Device" />
-            <ReadyChip ok={customerReady} label="Customer" />
-            {crm?.found && <ReadyChip ok={contactReady} label="Contact" />}
-            <ReadyChip ok={faultDescription.length >= 5} label="Fault description" />
           </div>
-          <button type="button" className="btn-primary ml-auto px-8 py-3 text-base" disabled={!canCapture} onClick={() => capture.mutate()}>
-            {capture.isPending ? 'Capturing…' : 'Capture repair order'}
-          </button>
         </div>
-        {!canCapture && missing.length > 0 && (
-          <div className="text-xs" style={{ color: 'var(--ink-600)' }}>
-            Still needed: <span style={{ color: 'var(--emtel-red-text)', fontWeight: 600 }}>{missing.join(' · ')}</span>
-          </div>
-        )}
       </div>
     </div>
   );
 }
 
-/** Section shell — coloured by step using very-light brand secondary tints. */
-function Section({
-  num, badgeIcon, title, subtitle, accent, tint, ink, icon, children,
-}: {
-  num?: number;
-  badgeIcon?: React.ReactNode;
-  title: string;
-  subtitle?: string;
-  accent: string;
-  tint: string;
-  ink?: boolean;
-  icon?: React.ReactNode;
-  children: React.ReactNode;
-}) {
+function DeviceFound({ device, sale, line }: { device: PosDevice; sale?: PosSalesRow; line?: PosTxnLine }) {
+  const inW = device.inWarranty;
+  const soldInfo = sale ? `Sold ${sale.TRANS_DATE.slice(0, 10)} · ${sale.CUSTOMERNAME ?? ''}` : line ? `Sold ${line.saleDate ?? '—'} · ${line.customerName ?? ''}` : null;
   return (
-    <section
-      className="card overflow-hidden"
-      style={{ background: `var(${tint})`, borderLeft: `4px solid var(${accent})` }}
-    >
-      <header className="flex items-center gap-3 px-5 py-3" style={{ borderBottom: '1px solid var(--line)' }}>
-        <span
-          className="w-7 h-7 rounded-full flex items-center justify-center text-sm font-bold shrink-0"
-          style={{ background: `var(${accent})`, color: ink ? 'var(--ink-900)' : '#fff' }}
-        >
-          {badgeIcon ?? num}
-        </span>
-        <div className="flex-1">
-          <h2 className="font-semibold leading-tight">{title}</h2>
-          {subtitle && <div className="text-xs" style={{ color: 'var(--ink-600)' }}>{subtitle}</div>}
-        </div>
-        {icon && <span style={{ color: `var(${accent})`, opacity: 0.85 }}>{icon}</span>}
-      </header>
-      <div className="px-5 pb-5 pt-4 flex flex-col gap-3">{children}</div>
-    </section>
-  );
-}
-
-/** Readiness pill in the sticky footer. */
-function ReadyChip({ ok, label }: { ok: boolean; label: string }) {
-  return (
-    <span
-      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
-      style={{
-        background: ok ? 'var(--wf-warranty-tint)' : 'var(--surface-2)',
-        color: ok ? 'var(--sla-good)' : 'var(--ink-400)',
-      }}
-    >
-      {ok ? <CheckCircle2 size={14} /> : <Circle size={14} />}
-      {label}
-    </span>
-  );
-}
-
-function Field({ label, children, wide }: { label: string; children: React.ReactNode; wide?: boolean }) {
-  return (
-    <div className={wide ? 'col-span-2' : ''}>
-      <div className="text-xs" style={{ color: 'var(--ink-400)' }}>{label}</div>
-      <div>{children}</div>
-    </div>
-  );
-}
-
-const mur = (n: number) => `MUR ${(n ?? 0).toLocaleString('en-MU', { minimumFractionDigits: 2 })}`;
-
-/** No-match well with a manual-entry shortcut. */
-function NoPosMatch({ text, onManual }: { text: string; onManual: () => void }) {
-  return (
-    <div className="text-sm rounded-lg p-3 flex items-center justify-between gap-3" style={{ background: 'var(--surface-1)', color: 'var(--ink-600)', border: '1px solid var(--line)' }}>
-      <span>{text}</span>
-      <button type="button" className="btn-secondary text-xs shrink-0" onClick={onManual}>Enter manually</button>
-    </div>
-  );
-}
-
-/** Warranty verdict banner shared by POS result cards. */
-function WarrantyBanner({ d }: { d: PosDevice }) {
-  return (
-    <div
-      className="px-3 py-2 rounded-lg text-sm font-semibold"
-      style={{
-        background: d.inWarranty ? 'var(--surface-1)' : 'var(--sla-red-bg)',
-        color: d.inWarranty ? 'var(--sla-good)' : 'var(--emtel-red-text)',
-        border: `1px solid ${d.inWarranty ? 'var(--sla-good)' : 'var(--sla-red)'}`,
-      }}
-    >
-      {d.saleDate
-        ? (d.inWarranty ? `In warranty — ${d.warrantyDaysRemaining} days remaining` : 'Out of warranty')
-        : 'Warranty unknown — no sale date'}
-    </div>
-  );
-}
-
-/** Rich result for a verified handset IMEI: product + POS stock + sales transaction. */
-function HandsetResult({ data }: { data: PosHandset }) {
-  const h = data.handset!;
-  const sale = data.sales[0];
-  const d = data.device!;
-  return (
-    <div className="rounded-lg overflow-hidden" style={{ background: 'var(--surface-1)', border: '1px solid var(--line)' }}>
-      {/* Header: product identity */}
-      <div className="p-4 flex flex-col gap-2" style={{ background: 'var(--surface-2)' }}>
-        <div className="flex items-center gap-2">
-          <span className="font-semibold text-base">{h.productName}</span>
-          <span className="inline-flex items-center gap-1 text-xs font-medium" style={{ color: 'var(--sla-good)' }}>
-            <Check size={13} /> Verified in POS
-          </span>
-        </div>
-        <div className="text-sm" style={{ color: 'var(--ink-600)' }}>
-          IMEI <MonoId value={d.imei} /> · Code <MonoId value={h.productCode} /> · {h.itemCategory}
-        </div>
-        <WarrantyBanner d={d} />
-      </div>
-      {/* POS stock */}
-      <div className="px-4 py-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm" style={{ borderBottom: '1px solid var(--line)' }}>
-        <Field label="Current location">{h.locationName}</Field>
-        <Field label="Stock sub-status">{h.subStatus}</Field>
-        {data.stockRecords.length > 1 && <Field label="Stock records" wide>{data.stockRecords.length} found</Field>}
-      </div>
-      {/* Sales transaction */}
-      <div className="px-4 py-3">
-        <div className="text-xs font-semibold mb-2 flex items-center gap-2" style={{ color: 'var(--ink-400)' }}>
-          SALES TRANSACTION
-          {sale?.CANCELLATION_TRANS_NO && (
-            <span className="px-1.5 py-0.5 rounded text-[11px] font-bold" style={{ background: 'var(--sla-red-bg)', color: 'var(--emtel-red-text)' }}>
-              CANCELLED{sale.CANCELLEDBY ? ` · ${sale.CANCELLEDBY}` : ''}
-            </span>
-          )}
-        </div>
-        {data.salesFound && sale ? (
-          <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
-            <Field label="Transaction no."><MonoId value={sale.TRANS_NUM} /></Field>
-            <Field label="Receipt no."><MonoId value={sale.RCPT_TRANS_NUM} /></Field>
-            <Field label="Date">{sale.TRANS_DATE}</Field>
-            <Field label="Sold at">{sale.LOCATION}</Field>
-            <Field label="Customer">{sale.CUSTOMERNAME ?? '—'} <span style={{ color: 'var(--ink-400)' }}>({sale.CUSTOMERTYPE})</span></Field>
-            <Field label="Service no.">{sale.SERVICE_NO ?? '—'}</Field>
-            <Field label="Payment">{sale.PAYMENT_METHOD ?? '—'}</Field>
-            <Field label="Sold by">{sale.USER_NAME}</Field>
-            <Field label="Item price">{mur(sale.ITEM_PRICE)}</Field>
-            <Field label="Receipt total">{mur(sale.TRANS_TOTAL_AMT)}</Field>
-          </div>
-        ) : (
-          <div className="text-sm rounded-lg p-3" style={{ background: 'var(--wf-obf-tint)', color: 'var(--ink-900)' }}>
-            {data.salesMessage ?? 'No sales transaction found for this IMEI.'} The device is in Emtel stock and can still be captured.
-          </div>
-        )}
+    <div className="found f-red" style={{ marginTop: 8 }}>
+      <div className="f-ic r"><Smartphone size={18} /></div>
+      <div>
+        <div className="f-name">{device.model}</div>
+        <div className="f-sub mono">{device.imei}{soldInfo ? <span style={{ fontFamily: 'Asap', marginLeft: 8 }}>· {soldInfo}</span> : null}</div>
+        <div className={`f-pill ${inW ? 't' : 'r'}`}><ShieldCheck size={10} /> {device.saleDate ? (inW ? `In warranty — ${device.warrantyDaysRemaining} days left` : 'Out of warranty') : 'Warranty unknown'}</div>
       </div>
     </div>
   );
 }
 
-/** Picker when a sales transaction contains more than one handset line. */
-function SalesLinePicker({ lines, selectedImei, onSelect }: { lines: PosTxnLine[]; selectedImei: string; onSelect: (l: PosTxnLine) => void }) {
+function NoMatch({ text, onManual }: { text: string; onManual: () => void }) {
   return (
-    <div className="flex flex-col gap-2">
-      <div className="text-sm font-medium">This transaction has {lines.length} handsets — select one</div>
-      {lines.map((l) => (
-        <button
-          key={l.imei}
-          type="button"
-          className="text-left rounded-lg p-3 border flex items-center gap-3"
-          style={{
-            borderColor: selectedImei === l.imei ? 'var(--emtel-red)' : 'var(--line)',
-            background: selectedImei === l.imei ? 'var(--emtel-red-tint)' : 'var(--surface-1)',
-          }}
-          onClick={() => onSelect(l)}
-        >
-          <Smartphone size={18} style={{ color: 'var(--ink-400)' }} />
-          <span className="flex-1">
-            <span className="block text-sm font-semibold">{l.productName}</span>
-            <span className="block text-xs mono" style={{ color: 'var(--ink-600)' }}>{l.imei}</span>
-          </span>
-          {l.cancelled && <span className="text-[11px] font-bold" style={{ color: 'var(--emtel-red-text)' }}>CANCELLED</span>}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-/** Result card for a selected handset line from a sales-transaction lookup. */
-function HandsetLineResult({ line }: { line: PosTxnLine }) {
-  return (
-    <div className="rounded-lg overflow-hidden" style={{ background: 'var(--surface-1)', border: '1px solid var(--line)' }}>
-      <div className="p-4 flex flex-col gap-2" style={{ background: 'var(--surface-2)' }}>
-        <div className="flex items-center gap-2">
-          <span className="font-semibold text-base">{line.productName}</span>
-          <span className="inline-flex items-center gap-1 text-xs font-medium" style={{ color: 'var(--sla-good)' }}><Check size={13} /> Verified in POS</span>
-        </div>
-        <div className="text-sm" style={{ color: 'var(--ink-600)' }}>IMEI <MonoId value={line.imei} /> · Code <MonoId value={line.productCode} /></div>
-        <WarrantyBanner d={line.device} />
-      </div>
-      <div className="px-4 py-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
-        <Field label="Sold at">{line.location}</Field>
-        <Field label="Date">{line.transDate}</Field>
-        <Field label="Customer">{line.customerName ?? '—'} <span style={{ color: 'var(--ink-400)' }}>({line.customerType})</span></Field>
-        <Field label="Service no.">{line.serviceNo ?? '—'}</Field>
-        <Field label="Item price">{mur(line.itemPrice)}</Field>
-        {line.cancelled && <Field label="Status"><span style={{ color: 'var(--emtel-red-text)', fontWeight: 600 }}>Cancelled</span></Field>}
-      </div>
+    <div className="found f-info" style={{ marginTop: 8, justifyContent: 'space-between' }}>
+      <span className="f-sub">{text}</span>
+      <button type="button" className="icon-btn" onClick={onManual}><Pencil size={12} /> Enter manually</button>
     </div>
   );
 }
