@@ -20,10 +20,10 @@ async function run(): Promise<void> {
 
   // ── Masters ────────────────────────────────────────────────
   await pool.request().query(`
-    INSERT INTO rms.Store (code, name, location_tag) VALUES
-      ('QB1', N'Emtel Store Quatre Bornes', 'STORE:1'),
-      ('PL1', N'Emtel Store Port Louis',    'STORE:2'),
-      ('GB1', N'Emtel Store Grand Baie',    'STORE:3');
+    INSERT INTO rms.Store (code, name, location_tag, contact_email) VALUES
+      ('QB1', N'Emtel Store Quatre Bornes', 'STORE:1', 'qb1.store@emtel.example'),
+      ('PL1', N'Emtel Store Port Louis',    'STORE:2', 'pl1.store@emtel.example'),
+      ('GB1', N'Emtel Store Grand Baie',    'STORE:3', 'gb1.store@emtel.example');
     INSERT INTO rms.Supplier (code, name, contact_email) VALUES
       ('SAMS', N'Samsung Gulf Electronics', 'service@samsung.example'),
       ('APPL', N'Apple Authorised Dist.',   'repairs@apple-dist.example'),
@@ -65,9 +65,10 @@ async function run(): Promise<void> {
     req.input('s', sql.BigInt, storeId);
     req.input('c', sql.BigInt, centerId);
     req.input('r', sql.VarChar(30), role);
+    req.input('p', sql.VarChar(20), role === 'ADMIN' ? '23052990000' : null);
     await req.query(`
-      INSERT INTO rms.App_User (username, full_name, email, password_hash, store_id, repair_center_id)
-      VALUES (@u, @n, @e, @h, @s, @c);
+      INSERT INTO rms.App_User (username, full_name, email, password_hash, store_id, repair_center_id, phone)
+      VALUES (@u, @n, @e, @h, @s, @c, @p);
       INSERT INTO rms.User_Role (app_user_id, role_code) VALUES (SCOPE_IDENTITY(), @r);`);
   }
 

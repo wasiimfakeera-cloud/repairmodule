@@ -15,6 +15,7 @@ interface RoNotifyInfo {
   brand: string;
   model: string;
   store_name: string;
+  store_email: string | null;
   full_name: string;
   msisdn: string | null;
   email: string | null;
@@ -31,6 +32,7 @@ async function loadRo(repairOrderId: number): Promise<RoNotifyInfo | null> {
   req.input('id', sql.BigInt, repairOrderId);
   const res = await req.query(`
     SELECT ro.repair_order_id, ro.ro_number, ro.status, d.brand, d.model, s.name AS store_name,
+           s.contact_email AS store_email,
            c.full_name, c.msisdn, c.email, c.customer_type, c.account_manager_email,
            ro.repair_contact_name AS contact_name, ro.repair_contact_msisdn AS contact_msisdn,
            ro.repair_contact_email AS contact_email
@@ -137,6 +139,115 @@ export async function handleNotificationEvent(eventType: string, payload: Record
         repairOrderId, noteCode, channel, recipient: target, cc, version: tpl.version,
         body, status: 'FAILED', gatewayMsgId: null, error: (err as Error).message,
       });
+    }
+  }
+}
+
+/** Admin recipients — every active ADMIN user (email always, SMS when a phone is on file). */
+async function loadAdmins(): Promise<{ email: string; phone: string | null }[]> {
+  const pool = await getPool();
+  const res = await pool.request().query(`
+    SELECT u.email, u.phone
+    FROM rms.App_User u
+    JOIN rms.User_Role r ON r.app_user_id = u.app_user_id AND r.role_code = 'ADMIN'
+    WHERE u.active = 1`);
+  return res.recordset as { email: string; phone: string | null }[];
+}
+
+/** Send one ops message on a channel to a recipient and log it (best-effort). */
+async function sendOps(args: {
+  repairOrderId: number;
+  noteCode: string;
+  channel: 'SMS' | 'EMAIL';
+  to: string;
+  subject?: string;
+  body: string;
+}): Promise<void> {
+  const notify = getNotifyAdapter();
+  try {
+    const result =
+      args.channel === 'SMS'
+        ? await notify.sendSMS({ to: args.to, body: args.body })
+        : await notify.sendEmail({ to: args.to, subject: args.subject ?? '', body: args.body });
+    await logSend({
+      repairOrderId: args.repairOrderId, noteCode: args.noteCode, channel: args.channel,
+      recipient: args.to, cc: null, version: 1, body: args.body, status: 'SENT', gatewayMsgId: result.gatewayMsgId,
+    });
+    logger.info(
+      { ro: args.repairOrderId, noteCode: args.noteCode, channel: args.channel, to: args.channel === 'SMS' ? maskMsisdn(args.to) : '[email masked]' },
+      'ops notification sent',
+    );
+  } catch (err) {
+    await logSend({
+      repairOrderId: args.repairOrderId, noteCode: args.noteCode, channel: args.channel,
+      recipient: args.to, cc: null, version: 1, body: args.body, status: 'FAILED', gatewayMsgId: null, error: (err as Error).message,
+    });
+  }
+}
+
+/**
+ * Operational notifications to internal stakeholders (admins + showrooms),
+ * distinct from the customer-facing Note_xx flow:
+ *  - RepairCaptured      → email + SMS to all admins
+ *  - DISPATCHED_TO_HO    → email to all admins
+ *  - RepairClosed        → email + SMS to all admins
+ *  - ReturnedToShowroom  → email to the originating showroom
+ */
+export async function handleOpsNotificationEvent(eventType: string, payload: Record<string, unknown>): Promise<void> {
+  const dispatchedToHo = eventType === 'StatusChanged' && payload.to === 'DISPATCHED_TO_HO';
+  const isCaptured = eventType === 'RepairCaptured';
+  const isClosed = eventType === 'RepairClosed';
+  const isReturnToShowroom = eventType === 'ReturnedToShowroom';
+  if (!isCaptured && !isClosed && !isReturnToShowroom && !dispatchedToHo) return;
+
+  const repairOrderId = Number(payload.repairOrderId);
+  const ro = await loadRo(repairOrderId);
+  if (!ro) return;
+  const device = `${ro.brand} ${ro.model}`;
+
+  // ── Showroom email when a unit is routed back to its originating store ──
+  if (isReturnToShowroom) {
+    if (!ro.store_email) {
+      logger.warn({ ro: ro.ro_number, store: ro.store_name }, 'no showroom email on file — skipping return notification');
+      return;
+    }
+    await sendOps({
+      repairOrderId, noteCode: 'STORE_RET', channel: 'EMAIL', to: ro.store_email,
+      subject: `Repair ${ro.ro_number} is on its way back to ${ro.store_name}`,
+      body: `Repair order ${ro.ro_number} (${device}) has been dispatched from Head Office back to ${ro.store_name}. Please receive the unit in the portal on arrival and notify the customer to collect. - Emtel RMS`,
+    });
+    return;
+  }
+
+  // ── Admin notifications ──
+  const admins = await loadAdmins();
+  if (admins.length === 0) return;
+
+  let noteCode: string;
+  let subject: string;
+  let body: string;
+  let withSms: boolean;
+  if (isCaptured) {
+    noteCode = 'ADMIN_CAP';
+    subject = `New repair captured — ${ro.ro_number}`;
+    body = `A new repair request ${ro.ro_number} (${device}) was captured at ${ro.store_name}. - Emtel RMS`;
+    withSms = true;
+  } else if (dispatchedToHo) {
+    noteCode = 'ADMIN_HO';
+    subject = `Repair ${ro.ro_number} dispatched to Head Office`;
+    body = `Repair order ${ro.ro_number} (${device}) has been dispatched from ${ro.store_name} to Head Office. - Emtel RMS`;
+    withSms = false;
+  } else {
+    noteCode = 'ADMIN_CLS';
+    subject = `Repair ${ro.ro_number} closed`;
+    body = `Repair order ${ro.ro_number} (${device}) has been closed. - Emtel RMS`;
+    withSms = true;
+  }
+
+  for (const admin of admins) {
+    await sendOps({ repairOrderId, noteCode, channel: 'EMAIL', to: admin.email, subject, body });
+    if (withSms && admin.phone) {
+      await sendOps({ repairOrderId, noteCode, channel: 'SMS', to: admin.phone, body });
     }
   }
 }

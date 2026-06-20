@@ -154,7 +154,7 @@ export const TRANSITIONS: TransitionDef[] = [
     emits: ['StatusChanged'],
     label: 'Mark not repaired',
   },
-  // ── Pickup & closure (customer collects at HO) ─────────────
+  // ── Collection route 1: customer collects at HO ────────────
   {
     event: 'READY_FOR_PICKUP',
     from: ['REPAIRED', 'NOT_REPAIRED', 'EXCHANGE_COMPLETED', 'CREDIT_NOTE_ISSUED'],
@@ -162,7 +162,33 @@ export const TRANSITIONS: TransitionDef[] = [
     roles: ['STORE_AGENT', 'CX_AGENT', 'REPAIR_CENTER_STAFF', 'WAREHOUSE_MANAGER'],
     notify: 'NOTE_04',
     emits: ['StatusChanged', 'ReadyForPickup'],
-    label: 'Unit at HO — notify customer to collect',
+    label: 'Collect at HO — notify customer',
+  },
+  // ── Collection route 2: send back to the originating showroom ─
+  {
+    event: 'RETURN_TO_SHOWROOM',
+    from: ['REPAIRED', 'NOT_REPAIRED', 'EXCHANGE_COMPLETED', 'CREDIT_NOTE_ISSUED'],
+    to: 'DISPATCHED_TO_SHOWROOM',
+    roles: ['REPAIR_CENTER_STAFF', 'WAREHOUSE_MANAGER'],
+    emits: ['StatusChanged', 'ReturnedToShowroom'],
+    label: 'Send back to originating showroom',
+  },
+  {
+    event: 'RECEIVE_AT_SHOWROOM',
+    from: ['DISPATCHED_TO_SHOWROOM'],
+    to: 'AT_SHOWROOM',
+    roles: ['STORE_AGENT'],
+    emits: ['StatusChanged'],
+    label: 'Receive unit at showroom',
+  },
+  {
+    event: 'NOTIFY_SHOWROOM_PICKUP',
+    from: ['AT_SHOWROOM'],
+    to: 'AWAITING_CUSTOMER_PICKUP',
+    roles: ['STORE_AGENT'],
+    notify: 'NOTE_04',
+    emits: ['StatusChanged', 'ReadyForPickup'],
+    label: 'Inform customer to collect at showroom',
   },
   {
     event: 'CLOSE_REPAIR',

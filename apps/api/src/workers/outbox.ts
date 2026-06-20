@@ -6,7 +6,7 @@
 import { getPool } from '../db/pool.js';
 import { logger } from '../logger.js';
 import { config } from '../config.js';
-import { handleNotificationEvent } from '../modules/notification/consumer.js';
+import { handleNotificationEvent, handleOpsNotificationEvent } from '../modules/notification/consumer.js';
 import { getPosAdapter } from '../adapters/index.js';
 
 interface OutboxRow {
@@ -19,8 +19,10 @@ interface OutboxRow {
 type Consumer = (eventType: string, payload: Record<string, unknown>) => Promise<void>;
 
 const consumers: Consumer[] = [
-  // notification module — renders + logs Note_xx
+  // notification module — renders + logs Note_xx (customer-facing)
   async (type, payload) => handleNotificationEvent(type, payload),
+  // ops notifications — admins (capture / dispatch-to-HO / close) + showroom returns
+  async (type, payload) => handleOpsNotificationEvent(type, payload),
   // POS sync — emit stock movement calls for exchange/stock events
   async (type, payload) => {
     if (type === 'StockMovementPosted' || type === 'ExchangeCompleted') {

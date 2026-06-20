@@ -32,6 +32,8 @@ const SPUR_ANCHOR: Partial<Record<RoStatus, number>> = {
   REFUND_INITIATED: 5,
   CREDIT_NOTE_ISSUED: 5,
   NOT_REPAIRED: 5,
+  DISPATCHED_TO_SHOWROOM: 7, // return-to-showroom detour rejoins at pickup
+  AT_SHOWROOM: 7,
   REPAIR_ACCEPTED: 2, // legacy rows
 };
 

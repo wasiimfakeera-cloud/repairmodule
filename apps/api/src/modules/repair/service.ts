@@ -207,7 +207,9 @@ export async function applyTransition(
           event: def.event,
           from: ro.status,
           to: def.to,
-          noteCode: def.notify ?? null,
+          // Attach the customer note to the canonical StatusChanged event only, so a
+          // transition that emits several events sends the customer message just once.
+          noteCode: evt === 'StatusChanged' ? (def.notify ?? null) : null,
           actorUserId: user.userId,
         }, tx);
       }
@@ -236,6 +238,22 @@ async function applySideEffects(
         movementType: 'DISPATCH_TO_HQ',
         fromLocation: `STORE:${ro.store_id}`,
         toLocation: 'HQ:MAIN',
+        repairOrderId: ro.repair_order_id,
+        reference: ro.ro_number,
+        actorUserId: user.userId,
+      },
+      tx,
+    );
+  }
+
+  if (event === 'RETURN_TO_SHOWROOM') {
+    // Repaired unit leaves HQ back to the showroom that logged the request.
+    await repo.insertLedger(
+      {
+        imei: ro.current_imei,
+        movementType: 'DISPATCH_TO_STORE',
+        fromLocation: 'HQ:MAIN',
+        toLocation: `STORE:${ro.store_id}`,
         repairOrderId: ro.repair_order_id,
         reference: ro.ro_number,
         actorUserId: user.userId,
@@ -328,7 +346,7 @@ async function applySideEffects(
 
   if (event === 'COMPLETE_EXCHANGE') {
     const newImei = String(payload.newImei);
-    if (!isValidImei(newImei)) throw new ApiError(400, 'IMEI_INVALID', 'New IMEI failed Luhn validation');
+    if (!isValidImei(newImei)) throw new ApiError(400, 'IMEI_INVALID', 'New IMEI must be 14–16 digits');
     const pos = getPosAdapter();
     const known = await pos.lookupDeviceByIMEI(newImei);
     if (!known) throw new ApiError(400, 'IMEI_INVALID', 'New IMEI not found in POS exchange stock pool');
@@ -378,7 +396,7 @@ async function applySideEffects(
 
   if (event === 'COMPLETE_OBF_REPLACEMENT') {
     const newImei = String(payload.newImei);
-    if (!isValidImei(newImei)) throw new ApiError(400, 'IMEI_INVALID', 'New IMEI failed Luhn validation');
+    if (!isValidImei(newImei)) throw new ApiError(400, 'IMEI_INVALID', 'New IMEI must be 14–16 digits');
 
     const req = tx.request();
     req.input('id', sql.BigInt, ro.repair_order_id);
@@ -452,12 +470,20 @@ async function applySideEffects(
     req.input('id', sql.BigInt, ro.repair_order_id);
     req.input('disp', sql.VarChar(30), disposition);
     await req.query('UPDATE rms.Repair_Order SET disposition = @disp WHERE repair_order_id = @id');
-    // customer collects at HO (revised flow); unit leaves HQ
+    // Determine where the unit is collected from: if it was routed back to the
+    // originating showroom (collection route 2), it leaves the store; else from HQ.
+    const locReq = tx.request();
+    locReq.input('id', sql.BigInt, ro.repair_order_id);
+    const locRes = await locReq.query(
+      `SELECT TOP 1 1 AS atStore FROM rms.Stock_Ledger
+       WHERE repair_order_id = @id AND movement_type = 'DISPATCH_TO_STORE'`,
+    );
+    const fromLocation = locRes.recordset[0] ? `STORE:${ro.store_id}` : 'HQ:MAIN';
     await repo.insertLedger(
       {
         imei: ro.current_imei,
         movementType: 'CUSTOMER_OUT',
-        fromLocation: 'HQ:MAIN',
+        fromLocation,
         toLocation: disposition === 'RETAINED_FAULTY' ? 'POOL:FAULTY' : 'CUSTOMER',
         repairOrderId: ro.repair_order_id,
         actorUserId: user.userId,
